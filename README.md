@@ -10,6 +10,7 @@ This is an  attempt to develop a toy two wheels multi-sensor robot using Raspber
 * [Hardware](#hardware)
 * [Installation](#installation)
 * [Useful Links](#useful_links)
+* [Contributing](CONTRIBUTING.md)
 
 
 ## <a name="hardware"></a> Hardware

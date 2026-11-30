@@ -1,0 +1,10 @@
+# Install the hooks with:
+#   pre-commit install --hook-type commit-msg
+default_install_hook_types: [commit-msg]
+
+repos:
+  - repo: https://github.com/commitizen-tools/commitizen
+    rev: v4.20.1
+    hooks:
+      - id: commitizen
+        stages: [commit-msg]
