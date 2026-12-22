@@ -33,3 +33,13 @@ version_provider = "pep621"
 tag_format = "v$version"
 update_changelog_on_bump = true
 major_version_zero = true
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# test_i2c.py is a manual script for the Pi's I2C bus, not an automated test.
+addopts = "--ignore=tests/test_i2c.py"

@@ -13,8 +13,8 @@ router = APIRouter(prefix="/odysseus/sensors", tags=["sensors"])
 @router.get("/distance")
 def distance():
     """
-    Query the Arduino's ultrasonic sensors over serial and report the
-    front/rear obstacle distances, in centimeters.
+    Report the front/rear obstacle distances, in centimeters, from the
+    Arduino's latest status; -1 means no echo.
     """
     arduino = get_arduino_serial_comm()
     if arduino is None:

@@ -15,12 +15,17 @@ namespace odysseus
   max_speed_(max_speed),
   current_speed_(0),
   is_stopped_(true)
-  {
+  {}
+
+  void
+  Motor::begin(){
+
     //these are output from the Arduino and into
     //the L298N bridge
     pinMode(in1_pin_,OUTPUT);
     pinMode(in2_pin_,OUTPUT);
     pinMode(enable_pin_,OUTPUT);
+    stop();
   }
 
   void
@@ -29,6 +34,7 @@ namespace odysseus
     digitalWrite(in1_pin_,LOW);
     digitalWrite(in2_pin_,LOW);
     analogWrite(enable_pin_, 0);
+    current_speed_ = 0;
     is_stopped_ = true;
   }
 
@@ -58,10 +64,7 @@ namespace odysseus
   uint8_t
   Motor::clamp_speed_to_max_(const uint8_t speed){
 
-    if(speed > 255)
-      return max_speed_;
-
-    return speed;
+    return speed > max_speed_ ? max_speed_ : speed;
 
   }
 

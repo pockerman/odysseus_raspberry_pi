@@ -2,7 +2,7 @@
 #define MOTOR_H
 
 // use all the standard definitions of the Arduino language
-#include "Arduino.h"
+#include <Arduino.h>
 
 namespace odysseus
 {
@@ -21,6 +21,10 @@ namespace odysseus
     //  there is also an option to set the maximum speed of the motor
     Motor(const char* name, uint8_t in1, uint8_t in2,
           uint8_t enable, uint8_t max_speed=Motor::default_max_speed());
+
+    // Configures the pins and stops the motor. Call from setup(): pin modes set
+    // in a global constructor can be reset when the Arduino core initialises.
+    void begin();
 
     // Stops the motor
     void stop();
