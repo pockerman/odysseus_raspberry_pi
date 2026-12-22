@@ -1,11 +1,4 @@
-import logging
-
 from fastapi import APIRouter
-
-from odysseus_raspberry_pi.server.arduino import get_arduino_serial_comm
-from odysseus_raspberry_pi.services.sensors import get_distance_reading
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/odysseus/sensors", tags=["sensors"])
 
@@ -13,17 +6,9 @@ router = APIRouter(prefix="/odysseus/sensors", tags=["sensors"])
 @router.get("/distance")
 def distance():
     """
-    Report the front/rear obstacle distances, in centimeters, from the
-    Arduino's latest status; -1 means no echo.
+    Front/rear obstacle distances, in centimeters.
+
+    The HC-SR04 sensors are being moved from the Arduino to the Raspberry Pi
+    and are not read by anything yet, so no distances are available.
     """
-    arduino = get_arduino_serial_comm()
-    if arduino is None:
-        return {"status": "arduino not connected"}
-
-    try:
-        reading = get_distance_reading(arduino)
-    except ValueError as e:
-        logger.warning("Could not read distance sensors: %s", e)
-        return {"status": "error", "detail": str(e)}
-
-    return {"status": "ok", "front_cm": reading.front_cm, "rear_cm": reading.rear_cm}
+    return {"status": "unavailable", "detail": "distance sensors are not connected to the Pi yet"}

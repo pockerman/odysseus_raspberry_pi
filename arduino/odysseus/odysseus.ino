@@ -11,18 +11,16 @@
 //
 //   Arduino -> Pi
 //     READY                                          once, after a reset
-//     STATUS <ms> <left> <right> <front_cm> <rear_cm>  every STATUS_INTERVAL_MS
-//     WATCHDOG STOP                                  motors stopped: no command for COMMAND_TIMEOUT_MS
-//     ERROR <reason> [<detail>]                      the last line was rejected
+//     STATUS <ms> <left> <right>   every STATUS_INTERVAL_MS
+//     WATCHDOG STOP                motors stopped: no command for COMMAND_TIMEOUT_MS
+//     ERROR <reason> [<detail>]    the last line was rejected
 //
 // <ms> is millis(). <left> and <right> are the signed duties being applied.
-// A distance of -1.0 means no echo was received.
 //
-// The HC-SR04 sensors are still read here for now; they move to the Pi in a
-// later step, after which STATUS will carry wheel encoder ticks instead.
+// The Arduino handles only the motors and, once fitted, their wheel encoders.
+// Every other sensor is connected to the Raspberry Pi.
 
 #include "motor.h"
-#include "hc_sr04_sensor.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -43,14 +41,6 @@ constexpr uint8_t RIGHT_IN1 = 9;
 constexpr uint8_t RIGHT_IN2 = 10;
 constexpr uint8_t RIGHT_EN = 3;  // PWM
 
-// Front ultrasonic
-constexpr uint8_t FRONT_TRIG = 11;
-constexpr uint8_t FRONT_ECHO = 12;
-
-// Rear ultrasonic
-constexpr uint8_t REAR_TRIG = 13;
-constexpr uint8_t REAR_ECHO = A0;
-
 // ============================================================
 // SETTINGS
 // ============================================================
@@ -64,9 +54,6 @@ constexpr unsigned long COMMAND_TIMEOUT_MS = 1000;
 // How often STATUS is sent.
 constexpr unsigned long STATUS_INTERVAL_MS = 200;
 
-// Pause between the two ultrasonic readings, against crosstalk.
-constexpr unsigned long SONAR_GAP_MS = 5;
-
 constexpr int MAX_DUTY = 255;
 
 // Longest accepted line, without the terminator. "SET -255 -255" is 13.
@@ -78,9 +65,6 @@ constexpr size_t MAX_LINE_LENGTH = 31;
 
 Motor left_motor("left", LEFT_IN1, LEFT_IN2, LEFT_EN);
 Motor right_motor("right", RIGHT_IN1, RIGHT_IN2, RIGHT_EN);
-
-HCSR04_UltrasonicSensor front_sensor(FRONT_TRIG, FRONT_ECHO);
-HCSR04_UltrasonicSensor rear_sensor(REAR_TRIG, REAR_ECHO);
 
 int left_command = 0;
 int right_command = 0;
@@ -197,21 +181,12 @@ void readSerial()
 
 void sendStatus(unsigned long now)
 {
-    // Each reading can block for up to 30 ms when there is no echo.
-    float front_distance = front_sensor.distance_cm();
-    delay(SONAR_GAP_MS);
-    float rear_distance = rear_sensor.distance_cm();
-
     Serial.print("STATUS ");
     Serial.print(now);
     Serial.print(' ');
     Serial.print(left_command);
     Serial.print(' ');
-    Serial.print(right_command);
-    Serial.print(' ');
-    Serial.print(front_distance, 1);
-    Serial.print(' ');
-    Serial.println(rear_distance, 1);
+    Serial.println(right_command);
 }
 
 // ============================================================
@@ -238,8 +213,6 @@ void setup()
 {
     left_motor.begin();
     right_motor.begin();
-    front_sensor.begin();
-    rear_sensor.begin();
 
     Serial.begin(SERIAL_BAUD);
 

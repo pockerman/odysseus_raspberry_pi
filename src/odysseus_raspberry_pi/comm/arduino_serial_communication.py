@@ -17,26 +17,22 @@ class ArduinoStatus:
     arduino_ms: int
     left_duty: int
     right_duty: int
-    front_cm: float
-    rear_cm: float
 
 
 def parse_status_line(line: str) -> ArduinoStatus:
     """
-    Parse ``"STATUS <ms> <left> <right> <front_cm> <rear_cm>"``.
+    Parse ``"STATUS <ms> <left> <right>"``.
 
     :raises ValueError: If the line is not a well-formed STATUS line
     """
     parts = line.split()
-    if len(parts) != 6 or parts[0] != "STATUS":
+    if len(parts) != 4 or parts[0] != "STATUS":
         raise ValueError(f"Malformed status line from Arduino: {line!r}")
     try:
         return ArduinoStatus(
             arduino_ms=int(parts[1]),
             left_duty=int(parts[2]),
             right_duty=int(parts[3]),
-            front_cm=float(parts[4]),
-            rear_cm=float(parts[5]),
         )
     except ValueError as e:
         raise ValueError(f"Malformed status line from Arduino: {line!r}") from e

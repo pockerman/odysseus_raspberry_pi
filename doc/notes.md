@@ -30,20 +30,18 @@ The Raspberry Pi and the Arduino talk over USB serial at 115200 baud, one ASCII 
 | Pi to Arduino | `SET <left> <right>` | Signed PWM duty for each motor, -255 to 255; 0 stops that motor |
 | Pi to Arduino | `STOP` | Stop both motors |
 | Arduino to Pi | `READY` | Sent once after a reset |
-| Arduino to Pi | `STATUS <ms> <left> <right> <front_cm> <rear_cm>` | Sent every 200 ms |
+| Arduino to Pi | `STATUS <ms> <left> <right>` | Sent every 200 ms |
 | Arduino to Pi | `WATCHDOG STOP` | Motors stopped because no command arrived for 1 s |
 | Arduino to Pi | `ERROR <reason> [<detail>]` | The last line was rejected: `UNKNOWN_COMMAND`, `OUT_OF_RANGE` or `LINE_TOO_LONG` |
 
 For example:
 
 ```
-STATUS 51200 120 -100 43.2 -1.0
-       │     │   │    │    │
-       │     │   │    │    └── rear distance: no echo
-       │     │   │    └─────── front distance: 43.2 cm
-       │     │   └──────────── right motor duty: 100 backward
-       │     └──────────────── left motor duty: 120 forward
-       └────────────────────── Arduino uptime: 51.2 s
+STATUS 51200 120 -100
+       │     │   │
+       │     │   └── right motor duty: 100 backward
+       │     └────── left motor duty: 120 forward
+       └──────────── Arduino uptime: 51.2 s
 ```
 
 - **Watchdog.** The Arduino stops both motors if no valid `SET` or `STOP` arrives for 1 s, so the Pi has to keep
@@ -54,8 +52,8 @@ STATUS 51200 120 -100 43.2 -1.0
   for `latest_status()` instead of sending a request.
 - **Port.** An Uno R4 appears as `/dev/ttyACM0`, the default. Set `ODYSSEUS_ARDUINO_PORT` to use another path, such as
   the stable one under `/dev/serial/by-id/`.
-- The distances will move out of `STATUS` when the HC-SR04 sensors are connected to the Pi; wheel encoder ticks will
-  take their place.
+- **The Arduino handles only the motors and their wheel encoders.** Every other sensor, the HC-SR04 sensors included,
+  connects to the Raspberry Pi. Wheel encoder ticks will be added to `STATUS` when the encoders are fitted.
 
 ## Sensor Modeling
 
