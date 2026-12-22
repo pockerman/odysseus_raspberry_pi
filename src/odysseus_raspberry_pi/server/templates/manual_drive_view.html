@@ -8,9 +8,14 @@
         body { font-family: sans-serif; text-align: center; }
         #viewRow { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 20px; margin: 20px auto; }
         #cameraFeed { max-width: 100%; width: 480px; display: block; }
-        #distanceChartWrap { max-width: 100%; width: 480px; }
+        #speedChartWrap { max-width: 100%; width: 480px; }
         #joyDiv { width: 200px; height: 200px; margin: 40px auto; }
         #status p { font-size: 1.2em; margin: 4px; }
+        #motorTable { margin: 12px auto; border-collapse: collapse; font-size: 1.1em; }
+        #motorTable th, #motorTable td { padding: 4px 14px; border-bottom: 1px solid #ccc; }
+        #motorTable td { font-variant-numeric: tabular-nums; text-align: right; }
+        #fault { display: none; margin: 12px auto; padding: 8px 12px; max-width: 480px; background: #fde2e1; color: #8a1c13; border: 1px solid #e0a19c; }
+        #link { color: #666; }
     </style>
 </head>
 <body>
@@ -20,44 +25,124 @@
 
     <div id="viewRow">
         <img id="cameraFeed" src="/odysseus/camera" alt="Live camera stream">
-        <div id="distanceChartWrap">
-            <canvas id="distanceChart"></canvas>
+        <div id="speedChartWrap">
+            <canvas id="speedChart"></canvas>
         </div>
     </div>
+
+    <div id="fault" role="alert"></div>
 
     <div id="joyDiv"></div>
 
     <div id="status">
         <p>Direction: <span id="direction">C</span></p>
-        <p>Left speed: <span id="leftSpeed">0</span> Right speed: <span id="rightSpeed">0</span></p>
+        <table id="motorTable">
+            <thead>
+                <tr><th></th><th>Left</th><th>Right</th></tr>
+            </thead>
+            <tbody>
+                <tr><th>Target (RPM)</th><td id="leftTarget">0</td><td id="rightTarget">0</td></tr>
+                <tr><th>Measured (RPM)</th><td id="leftMeasured">--</td><td id="rightMeasured">--</td></tr>
+                <tr><th>Encoder (counts)</th><td id="leftEncoder">--</td><td id="rightEncoder">--</td></tr>
+            </tbody>
+        </table>
+        <p id="link">Arduino: <span id="linkState">--</span></p>
         <p>Front: <span id="frontDistance">--</span> cm Rear: <span id="rearDistance">--</span> cm</p>
     </div>
 
     <script src="{{ url_for('static', path='js/libs/joy.js') }}"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <script>
-        var frontDistanceEl = document.getElementById('frontDistance');
-        var rearDistanceEl = document.getElementById('rearDistance');
+        function el(id) { return document.getElementById(id); }
 
-        var DISTANCE_POLL_INTERVAL_MS = 500;
-        var MAX_DISTANCE_POINTS = 60;
+        // ---------------------------------------------------------------
+        // Motors: target and measured speed, encoder counts, faults
+        // ---------------------------------------------------------------
 
-        var distanceChart = new Chart(document.getElementById('distanceChart'), {
+        var STATUS_POLL_INTERVAL_MS = 200;
+        var MAX_SPEED_POINTS = 100;  // 20 s at 200 ms
+
+        var speedChart = new Chart(el('speedChart'), {
             type: 'line',
             data: {
                 labels: [],
                 datasets: [
-                    { label: 'Front (cm)', data: [], borderColor: 'red', fill: false, tension: 0.2 },
-                    { label: 'Rear (cm)', data: [], borderColor: 'blue', fill: false, tension: 0.2 },
+                    { label: 'Left measured', data: [], borderColor: '#1f77b4', fill: false, tension: 0.2, pointRadius: 0 },
+                    { label: 'Left target', data: [], borderColor: '#1f77b4', borderDash: [6, 4], fill: false, stepped: true, pointRadius: 0 },
+                    { label: 'Right measured', data: [], borderColor: '#d62728', fill: false, tension: 0.2, pointRadius: 0 },
+                    { label: 'Right target', data: [], borderColor: '#d62728', borderDash: [6, 4], fill: false, stepped: true, pointRadius: 0 },
                 ],
             },
             options: {
                 animation: false,
                 scales: {
-                    y: { beginAtZero: true, title: { display: true, text: 'Distance (cm)' } },
+                    x: { display: false },
+                    y: { title: { display: true, text: 'Wheel speed (RPM)' } },
                 },
             },
         });
+
+        function showFault(fault) {
+            var faultEl = el('fault');
+            if (!fault) {
+                faultEl.style.display = 'none';
+                return;
+            }
+            var reasons = {
+                wrong_direction: 'turned against its target: check the encoder or motor wiring',
+                no_speed: 'did not turn at high power: stalled, or no encoder signal',
+            };
+            faultEl.textContent = 'Motors stopped: the ' + fault.wheel + ' wheel ' +
+                (reasons[fault.reason] || fault.reason) + '. Release the joystick to try again.';
+            faultEl.style.display = 'block';
+        }
+
+        function setText(id, value, digits) {
+            el(id).textContent = (value === null || value === undefined) ? '--'
+                : (digits === undefined ? value : value.toFixed(digits));
+        }
+
+        function pollStatus() {
+            fetch('/odysseus/manual-drive/status')
+                .then(function (response) { return response.json(); })
+                .then(function (data) {
+                    el('linkState').textContent = data.status;
+                    if (data.target === undefined) {
+                        return;
+                    }
+                    showFault(data.fault);
+                    setText('leftTarget', data.target.left);
+                    setText('rightTarget', data.target.right);
+
+                    var ok = data.status === 'ok';
+                    setText('leftMeasured', ok ? data.motors.left : null, 1);
+                    setText('rightMeasured', ok ? data.motors.right : null, 1);
+                    setText('leftEncoder', ok ? data.encoders.left : null);
+                    setText('rightEncoder', ok ? data.encoders.right : null);
+
+                    var sets = speedChart.data.datasets;
+                    speedChart.data.labels.push('');
+                    sets[0].data.push(ok ? data.motors.left : null);
+                    sets[1].data.push(data.target.left);
+                    sets[2].data.push(ok ? data.motors.right : null);
+                    sets[3].data.push(data.target.right);
+                    if (speedChart.data.labels.length > MAX_SPEED_POINTS) {
+                        speedChart.data.labels.shift();
+                        sets.forEach(function (set) { set.data.shift(); });
+                    }
+                    speedChart.update();
+                })
+                .catch(function () { el('linkState').textContent = 'server unreachable'; });
+        }
+
+        setInterval(pollStatus, STATUS_POLL_INTERVAL_MS);
+        pollStatus();
+
+        // ---------------------------------------------------------------
+        // Distances (shown once the HC-SR04 sensors are read on the Pi)
+        // ---------------------------------------------------------------
+
+        var DISTANCE_POLL_INTERVAL_MS = 500;
 
         function pollDistance() {
             fetch('/odysseus/sensors/distance')
@@ -66,46 +151,28 @@
                     if (data.status !== 'ok') {
                         return;
                     }
-
-                    frontDistanceEl.textContent = data.front_cm;
-                    rearDistanceEl.textContent = data.rear_cm;
-
-                    var labels = distanceChart.data.labels;
-                    var frontData = distanceChart.data.datasets[0].data;
-                    var rearData = distanceChart.data.datasets[1].data;
-
-                    labels.push('');
-                    frontData.push(data.front_cm);
-                    rearData.push(data.rear_cm);
-
-                    if (labels.length > MAX_DISTANCE_POINTS) {
-                        labels.shift();
-                        frontData.shift();
-                        rearData.shift();
-                    }
-
-                    distanceChart.update();
+                    el('frontDistance').textContent = data.front_cm;
+                    el('rearDistance').textContent = data.rear_cm;
                 })
                 .catch(function () {});
         }
 
         setInterval(pollDistance, DISTANCE_POLL_INTERVAL_MS);
         pollDistance();
-    </script>
-    <script>
-        var directionEl = document.getElementById('direction');
-        var leftSpeedEl = document.getElementById('leftSpeed');
-        var rightSpeedEl = document.getElementById('rightSpeed');
 
-        function clampSpeed(value) {
-            return Math.max(-100, Math.min(100, Math.round(value)));
-        }
+        // ---------------------------------------------------------------
+        // Joystick
+        // ---------------------------------------------------------------
 
         // The Arduino stops the motors if no command arrives for 1 s, so a
         // held stick is resent at this interval. Releasing it sends 0, 0.
         var DRIVE_REPEAT_INTERVAL_MS = 250;
         var lastLeftSpeed = 0;
         var lastRightSpeed = 0;
+
+        function clampSpeed(value) {
+            return Math.max(-100, Math.min(100, Math.round(value)));
+        }
 
         function sendDriveCommand(leftSpeed, rightSpeed) {
             lastLeftSpeed = leftSpeed;
@@ -114,15 +181,17 @@
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ left_speed: leftSpeed, right_speed: rightSpeed }),
-            });
+            })
+                .then(function (response) { return response.json(); })
+                .then(function (data) { if (data.status === 'fault') { showFault(data.fault); } })
+                .catch(function () {});
         }
 
+        // Stick position is in percent of full speed; the server turns it into RPM.
         new JoyStick('joyDiv', {}, function (stickData) {
             var leftSpeed = clampSpeed(stickData.y + stickData.x);
             var rightSpeed = clampSpeed(stickData.y - stickData.x);
-            directionEl.textContent = stickData.cardinalDirection;
-            leftSpeedEl.textContent = leftSpeed;
-            rightSpeedEl.textContent = rightSpeed;
+            el('direction').textContent = stickData.cardinalDirection;
             sendDriveCommand(leftSpeed, rightSpeed);
         });
 
