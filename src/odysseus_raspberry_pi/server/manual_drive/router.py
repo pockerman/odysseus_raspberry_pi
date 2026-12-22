@@ -1,9 +1,10 @@
 import logging
+from dataclasses import asdict
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
-from odysseus_raspberry_pi.control import MotorCMD, MotorCMDType, percent_to_duty
+from odysseus_raspberry_pi.control import MAX_RPM, MotorCMD, MotorCMDType, percent_to_rpm
 from odysseus_raspberry_pi.server.arduino import get_arduino_serial_comm
 
 logger = logging.getLogger(__name__)
@@ -19,17 +20,61 @@ class DriveCommand(BaseModel):
 @router.post("/drive")
 def drive(cmd: DriveCommand):
     """
-    Send a motor command with the given left/right wheel speeds, in percent
-    of full speed, to the Arduino over serial. The Arduino stops the motors
-    if no command arrives for 1 s, so the page repeats commands while driving.
+    Convert the left/right wheel speeds, in percent of full speed, into target
+    speeds in RPM and send them to the Arduino, whose PID controllers hold them.
+
+    The Arduino stops the motors if no command arrives for 1 s, so the page
+    repeats commands while driving. After the Arduino reports a fault, motion
+    commands are refused until a stop (stick released) clears it, so a held
+    stick cannot restart a wheel that keeps faulting.
     """
-    logger.info("Received drive command: left_speed=%d, right_speed=%d", cmd.left_speed, cmd.right_speed)
+    logger.debug("Received drive command: left_speed=%d, right_speed=%d", cmd.left_speed, cmd.right_speed)
 
     arduino = get_arduino_serial_comm()
     if arduino is None:
         return {"status": "arduino not connected"}
 
-    left = percent_to_duty(cmd.left_speed)
-    right = percent_to_duty(cmd.right_speed)
-    arduino.set_motor_speed(MotorCMD(l=left, r=right, cmd_type=MotorCMDType.SET))
+    motor_cmd = MotorCMD(l=percent_to_rpm(cmd.left_speed), r=percent_to_rpm(cmd.right_speed), cmd_type=MotorCMDType.SET)
+
+    if motor_cmd.is_stop:
+        arduino.stop()
+        arduino.clear_fault()
+        return {"status": "ok"}
+
+    fault = arduino.fault
+    if fault is not None:
+        arduino.stop()
+        return {"status": "fault", "fault": asdict(fault)}
+
+    arduino.set_motor_speed(motor_cmd)
     return {"status": "ok"}
+
+
+@router.get("/status")
+def status():
+    """
+    Report the target and measured speed of each wheel, in RPM, and the
+    cumulative encoder counts, from the Arduino's latest status.
+    """
+    arduino = get_arduino_serial_comm()
+    if arduino is None:
+        return {"status": "arduino not connected"}
+
+    target = arduino.last_command
+    fault = arduino.fault
+    reply = {
+        "max_rpm": MAX_RPM,
+        "target": {"left": target.l, "right": target.r},
+        "fault": asdict(fault) if fault is not None else None,
+    }
+
+    latest = arduino.latest_status()
+    if latest is None:
+        return {"status": "no data", **reply}
+
+    return {
+        "status": "ok",
+        **reply,
+        "motors": {"left": latest.left_rpm, "right": latest.right_rpm},
+        "encoders": {"left": latest.left_count, "right": latest.right_count},
+    }

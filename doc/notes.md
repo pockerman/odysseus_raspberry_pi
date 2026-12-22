@@ -11,49 +11,84 @@ This set of notes describes the design of Odysseus.
 
 ## Motor control
 
-The two DC brushed motors are controlled via an Arduino Uno R4 board and an L298 H-bridge.
-In addition, the motors are equipped with encoders.
+The two DC brushed motors are driven by an Arduino Uno R4 through an L298 H-bridge. Each motor has a quadrature
+encoder, and the Arduino holds each wheel at a target speed with its own PID controller. The Arduino handles only
+the motors and their encoders; every other sensor connects to the Raspberry Pi.
+
 The firmware is the sketch in `arduino/odysseus/`. Open that folder in the Arduino IDE, or build it with
 
 ```bash
 arduino-cli compile -b arduino:renesas_uno:minima arduino/odysseus   # or arduino:renesas_uno:unor4wifi
 ```
 
-The pin assignments are at the top of `odysseus.ino` and must match the wiring.
+### Wiring
+
+| Signal | Pin |
+|--------|-----|
+| Left motor IN1, IN2, EN (PWM) | 6, 7, 5 |
+| Right motor IN1, IN2, EN (PWM) | 9, 10, 3 |
+| Left encoder A, B | 2, 12 |
+| Right encoder A, B | 8, A3 |
+
+Every encoder pin needs its own external interrupt; on the Uno R4 these four use IRQ0, IRQ3, IRQ9 and IRQ2.
+Pin 13 is avoided because it drives the on-board LED. The encoder inputs have the internal pull-ups enabled.
+
+### Before the first run
+
+These values in `odysseus.ino` are placeholders and must be set for the actual motors:
+
+- `ENCODER_LINES_PER_MOTOR_REV` and `GEAR_RATIO`. Their product, times 4, is the encoder counts per wheel turn.
+  To check it, turn a wheel exactly once by hand and read the count on the manual drive page.
+- `LEFT_ENC_REVERSED` and `RIGHT_ENC_REVERSED`. Drive forward at low speed: each count should increase. If one
+  decreases, flip its flag. If a wheel itself turns backwards, swap that motor's IN1 and IN2.
+- `MAX_RPM`. It must stay below what the wheels reach at full duty on the floor, and match `MAX_RPM` in
+  `control/motor_cmd.py`.
+- The gains in `GAINS`. The feedforward `kf` assumes full duty gives about twice `MAX_RPM`.
+
+### Speed control
+
+Every 20 ms the Arduino measures each wheel's speed from the change in its encoder count, smooths it, and sets
+the duty from a feedforward term plus a PID correction (`speed_controller.h`). A target of 0 stops the motor
+outright. The integral is not allowed to wind up while the output is saturated.
+
+Two faults stop both motors and are reported to the Pi:
+
+- `wrong_direction`: a wheel turns against its target for 300 ms. An encoder or a motor is wired reversed, which
+  would otherwise make the controller run the motor at full duty.
+- `no_speed`: a wheel stays below 5 RPM at more than 90% duty for 1 s. The wheel is stalled, or its encoder gives no signal.
+
+After a fault the Pi refuses motion commands until the joystick is released.
 
 ### Serial protocol
 
-The Raspberry Pi and the Arduino talk over USB serial at 115200 baud, one ASCII message per line.
+The Raspberry Pi and the Arduino talk over USB serial at 115200 baud, one message per line. The Pi sends text
+commands; the Arduino sends one JSON object per line.
 
 | Direction | Message | Meaning |
 |-----------|---------|---------|
-| Pi to Arduino | `SET <left> <right>` | Signed PWM duty for each motor, -255 to 255; 0 stops that motor |
+| Pi to Arduino | `SET <left> <right>` | Target wheel speeds, integer RPM, -`MAX_RPM` to `MAX_RPM`; positive is forward |
 | Pi to Arduino | `STOP` | Stop both motors |
-| Arduino to Pi | `READY` | Sent once after a reset |
-| Arduino to Pi | `STATUS <ms> <left> <right>` | Sent every 200 ms |
-| Arduino to Pi | `WATCHDOG STOP` | Motors stopped because no command arrived for 1 s |
-| Arduino to Pi | `ERROR <reason> [<detail>]` | The last line was rejected: `UNKNOWN_COMMAND`, `OUT_OF_RANGE` or `LINE_TOO_LONG` |
+| Arduino to Pi | `{"motors":{"left":<rpm>,"right":<rpm>},"encoders":{"left":<count>,"right":<count>}}` | Every 50 ms: measured wheel speeds and cumulative signed encoder counts |
+| Arduino to Pi | `{"event":"ready"}` | Once after a reset; the counts restart at 0 |
+| Arduino to Pi | `{"event":"watchdog_stop"}` | Motors stopped because no command arrived for 1 s |
+| Arduino to Pi | `{"fault":"<reason>","wheel":"left"\|"right"}` | Motors stopped; see above |
+| Arduino to Pi | `{"error":"<reason>"}` | The last line was rejected: `unknown_command`, `out_of_range` or `line_too_long` |
 
 For example:
 
 ```
-STATUS 51200 120 -100
-       │     │   │
-       │     │   └── right motor duty: 100 backward
-       │     └────── left motor duty: 120 forward
-       └──────────── Arduino uptime: 51.2 s
+{"motors":{"left":59.8,"right":60.4},"encoders":{"left":15872,"right":15790}}
 ```
 
 - **Watchdog.** The Arduino stops both motors if no valid `SET` or `STOP` arrives for 1 s, so the Pi has to keep
   sending while the robot moves. The manual drive page resends the held joystick position every 250 ms.
-- **Speeds.** The web application works in percent, -100 to 100. `percent_to_duty` in `control/motor_cmd.py` converts
-  that to duty; `MotorCMD` holds the duty and produces the line above.
-- **Reading.** `ArduinoSerialComm` reads every line on a background thread and keeps the latest `STATUS`. Callers ask
-  for `latest_status()` instead of sending a request.
+- **Speeds.** The joystick works in percent, -100 to 100. `percent_to_rpm` in `control/motor_cmd.py` converts it to
+  RPM; `MotorCMD` holds the targets and produces the line above.
+- **Reading.** `ArduinoSerialComm` reads every line on a background thread and keeps the latest status and any fault.
+  `GET /odysseus/manual-drive/status` returns the targets, measured speeds, encoder counts and fault, and the manual
+  drive page shows them in a table and a speed chart.
 - **Port.** An Uno R4 appears as `/dev/ttyACM0`, the default. Set `ODYSSEUS_ARDUINO_PORT` to use another path, such as
   the stable one under `/dev/serial/by-id/`.
-- **The Arduino handles only the motors and their wheel encoders.** Every other sensor, the HC-SR04 sensors included,
-  connects to the Raspberry Pi. Wheel encoder ticks will be added to `STATUS` when the encoders are fitted.
 
 ## Sensor Modeling
 
