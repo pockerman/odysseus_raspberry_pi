@@ -42,6 +42,13 @@ pyinfra inventory.py files.sync src=robot dest=robot
 will sync  our local source (src) folder, my_robot_project/robot, to the remote
 destination (dest) folder, robot.
 
+To deploy the web server (code, dependencies and the `odysseus-web` systemd service) to the Pi, run
+from the repository root
+
+```
+./deploy.sh <pi-ip> <pi-user>          # add --dry to preview, -y to skip the confirmation
+```
+
 Odysseus uses Pyinfra for deployment/configuration of the Raspberry Pi board. Execute pyinfra using
 
 ```
