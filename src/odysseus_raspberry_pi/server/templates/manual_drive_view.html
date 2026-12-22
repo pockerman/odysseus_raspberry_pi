@@ -15,11 +15,18 @@
         #motorTable th, #motorTable td { padding: 4px 14px; border-bottom: 1px solid #ccc; }
         #motorTable td { font-variant-numeric: tabular-nums; text-align: right; }
         #fault { display: none; margin: 12px auto; padding: 8px 12px; max-width: 480px; background: #fde2e1; color: #8a1c13; border: 1px solid #e0a19c; }
-        #link { color: #666; }
+        #pageHeader { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 16px; }
+        #pageHeader h1 { margin: 16px 0; }
+        #arduinoBadge { padding: 4px 12px; border-radius: 999px; color: #fff; font-weight: bold; background: #757575; }
+        #arduinoBadge.connected { background: #1e7b34; }
+        #arduinoBadge.disconnected { background: #b3261e; }
     </style>
 </head>
 <body>
-    <h1>Odysseus Manual Drive</h1>
+    <header id="pageHeader">
+        <h1>Odysseus Manual Drive</h1>
+        <span id="arduinoBadge" role="status">Arduino: checking</span>
+    </header>
     <a href="/">Back</a>
     {% include "_power_off_button.html" %}
 
@@ -46,7 +53,6 @@
                 <tr><th>Encoder (counts)</th><td id="leftEncoder">--</td><td id="rightEncoder">--</td></tr>
             </tbody>
         </table>
-        <p id="link">Arduino: <span id="linkState">--</span></p>
         <p>Front: <span id="frontDistance">--</span> cm Rear: <span id="rearDistance">--</span> cm</p>
     </div>
 
@@ -102,11 +108,25 @@
                 : (digits === undefined ? value : value.toFixed(digits));
         }
 
+        // Green only while status messages arrive from the Arduino; red when
+        // it is not connected, silent, or the server cannot be reached.
+        var ARDUINO_LABELS = {
+            'ok': 'connected',
+            'no data': 'no data',
+            'arduino not connected': 'not connected',
+        };
+
+        function showArduinoState(state) {
+            var badge = el('arduinoBadge');
+            badge.textContent = 'Arduino: ' + (ARDUINO_LABELS[state] || state);
+            badge.className = state === 'ok' ? 'connected' : 'disconnected';
+        }
+
         function pollStatus() {
             fetch('/odysseus/manual-drive/status')
                 .then(function (response) { return response.json(); })
                 .then(function (data) {
-                    el('linkState').textContent = data.status;
+                    showArduinoState(data.status);
                     if (data.target === undefined) {
                         return;
                     }
@@ -132,7 +152,7 @@
                     }
                     speedChart.update();
                 })
-                .catch(function () { el('linkState').textContent = 'server unreachable'; });
+                .catch(function () { showArduinoState('server unreachable'); });
         }
 
         setInterval(pollStatus, STATUS_POLL_INTERVAL_MS);
