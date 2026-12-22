@@ -6,7 +6,6 @@ import pytest
 
 from odysseus_raspberry_pi.comm import ArduinoSerialComm, ArduinoStatus, parse_status_line
 from odysseus_raspberry_pi.control import MotorCMD, MotorCMDType
-from odysseus_raspberry_pi.services.sensors import get_distance_reading
 
 
 class FakeSerial:
@@ -52,12 +51,13 @@ def wait_for(predicate, timeout=1.0):
 
 
 def test_parse_status_line():
-    assert parse_status_line("STATUS 1234 120 -80 43.2 -1.0") == ArduinoStatus(1234, 120, -80, 43.2, -1.0)
+    assert parse_status_line("STATUS 1234 120 -80") == ArduinoStatus(1234, 120, -80)
 
 
 @pytest.mark.parametrize(
     "line",
-    ["STATUS 120 100 43.2 185.7", "STATUS 1 2 3 4 5 6", "STATUS a 1 2 3.0 4.0", "OK 1 2"],
+    # The last two are the old formats, which carried distances.
+    ["STATUS 1 2", "STATUS a 1 2", "STATUS 1 2.5 3", "OK 1 2", "STATUS 120 100 43.2 185.7", "STATUS 1 2 3 4.0 5.0"],
 )
 def test_parse_status_line_rejects_malformed(line):
     with pytest.raises(ValueError):
@@ -75,26 +75,19 @@ def test_reader_keeps_the_latest_status_and_skips_other_lines(link):
     comm, port = link
     assert comm.latest_status() is None
 
-    for line in ["READY", "STATUS 200 0 0 50.0 80.0", "WATCHDOG STOP", "garbage", "STATUS 400 10 20 30.5 -1.0"]:
+    for line in ["READY", "STATUS 200 0 0", "WATCHDOG STOP", "garbage", "STATUS 400 10 20"]:
         port.feed(line)
 
-    assert wait_for(lambda: comm.latest_status() == ArduinoStatus(400, 10, 20, 30.5, -1.0))
-    assert get_distance_reading(comm).front_cm == 30.5
+    assert wait_for(lambda: comm.latest_status() == ArduinoStatus(400, 10, 20))
 
 
 def test_status_older_than_max_age_is_not_returned(link):
     comm, port = link
-    port.feed("STATUS 200 0 0 50.0 80.0")
+    port.feed("STATUS 200 0 0")
     assert wait_for(lambda: comm.latest_status() is not None)
 
     time.sleep(0.05)
     assert comm.latest_status(max_age_s=0.01) is None
-
-
-def test_distance_reading_fails_without_status(link):
-    comm, _ = link
-    with pytest.raises(ValueError):
-        get_distance_reading(comm)
 
 
 def test_concurrent_writes_are_not_interleaved(link):
