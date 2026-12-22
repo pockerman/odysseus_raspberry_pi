@@ -101,7 +101,15 @@
             return Math.max(-100, Math.min(100, Math.round(value)));
         }
 
+        // The Arduino stops the motors if no command arrives for 1 s, so a
+        // held stick is resent at this interval. Releasing it sends 0, 0.
+        var DRIVE_REPEAT_INTERVAL_MS = 250;
+        var lastLeftSpeed = 0;
+        var lastRightSpeed = 0;
+
         function sendDriveCommand(leftSpeed, rightSpeed) {
+            lastLeftSpeed = leftSpeed;
+            lastRightSpeed = rightSpeed;
             fetch('/odysseus/manual-drive/drive', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -117,6 +125,12 @@
             rightSpeedEl.textContent = rightSpeed;
             sendDriveCommand(leftSpeed, rightSpeed);
         });
+
+        setInterval(function () {
+            if (lastLeftSpeed !== 0 || lastRightSpeed !== 0) {
+                sendDriveCommand(lastLeftSpeed, lastRightSpeed);
+            }
+        }, DRIVE_REPEAT_INTERVAL_MS);
     </script>
 </body>
 </html>

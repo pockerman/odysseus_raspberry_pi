@@ -7,6 +7,9 @@ HCSR04_UltrasonicSensor::HCSR04_UltrasonicSensor(uint8_t trig_pin, uint8_t echo_
     :
     trig_pin_(trig_pin),
     echo_pin_(echo_pin)
+{}
+
+void HCSR04_UltrasonicSensor::begin()
 {
     pinMode(trig_pin_, OUTPUT);
     pinMode(echo_pin_, INPUT);
