@@ -39,6 +39,16 @@ namespace odysseus
   }
 
   void
+  Motor::brake(){
+
+    digitalWrite(in1_pin_, HIGH);
+    digitalWrite(in2_pin_, HIGH);
+    analogWrite(enable_pin_, 255);
+    current_speed_ = 0;
+    is_stopped_ = true;
+  }
+
+  void
   Motor::forward(const uint8_t speed){
 
     digitalWrite(in1_pin_, HIGH);

@@ -9,7 +9,9 @@
 //
 //   Pi -> Arduino (text)
 //     SET <left> <right>   target wheel speeds in RPM, -MAX_RPM..MAX_RPM; positive is forward
-//     STOP                 stop both motors
+//     STOP                 stop both motors; they coast to a halt
+//     ESTOP                emergency stop: brake both motors and refuse SET until RESUME
+//     RESUME               release the emergency stop; the motors coast, targets stay 0
 //
 //   Arduino -> Pi (one JSON object per line)
 //     {"motors":{"left":<rpm>,"right":<rpm>},"encoders":{"left":<count>,"right":<count>}}
@@ -17,8 +19,12 @@
 //         encoders: cumulative signed counts since reset, COUNTS_PER_WHEEL_REV per turn.
 //     {"event":"ready"}           once, after a reset; the counts restart at 0
 //     {"event":"watchdog_stop"}   motors stopped: no command for COMMAND_TIMEOUT_MS
+//     {"event":"estop"}           emergency stop engaged (also sent again for a repeated ESTOP)
+//     {"event":"resumed"}         emergency stop released
 //     {"error":"<reason>"}        the last line was rejected:
-//                                 unknown_command, out_of_range or line_too_long
+//                                 unknown_command, out_of_range, line_too_long, or
+//                                 estopped (a SET while the emergency stop is engaged)
+//     A reset clears the emergency stop; {"event":"ready"} says so.
 //     {"fault":"<reason>","wheel":"left"|"right"}
 //                                 both motors stopped; the next SET starts again:
 //                                 wrong_direction  the wheel turns against its target:
@@ -149,6 +155,9 @@ unsigned long last_command_time = 0;
 unsigned long last_control_time = 0;
 unsigned long last_status_time = 0;
 
+// Emergency stop: motors braked, SET refused, until RESUME or a reset.
+bool estopped = false;
+
 void onLeftEncoder() { left_encoder.update(); }
 void onRightEncoder() { right_encoder.update(); }
 
@@ -177,6 +186,18 @@ void clearFaultTimers(Wheel& wheel)
 {
     wheel.wrong_direction_since = 0;
     wheel.no_speed_since = 0;
+}
+
+void emergencyStop()
+{
+    estopped = true;
+    clearFaultTimers(left_wheel);
+    clearFaultTimers(right_wheel);
+    setTargets(0, 0);
+    left_wheel.motor.brake();
+    right_wheel.motor.brake();
+    left_wheel.controller.reset();
+    right_wheel.controller.reset();
 }
 
 void stopMotors()
@@ -236,6 +257,10 @@ const char* controlWheel(Wheel& wheel, float dt_s, unsigned long now)
     wheel.last_count = count;
     wheel.measured_rpm += SPEED_FILTER_ALPHA * (raw_rpm - wheel.measured_rpm);
 
+    // Keep measuring, but leave the brakes on.
+    if (estopped)
+        return nullptr;
+
     // A zero target stops the motor outright rather than holding it at zero
     // speed, so it does not hum or creep.
     if (wheel.target_rpm == 0)
@@ -270,9 +295,32 @@ void processLine(const char* line)
     if (line[0] == '\0')
         return;
 
+    // ESTOP comes first and needs nothing else to be valid.
+    if (strcmp(line, "ESTOP") == 0)
+    {
+        emergencyStop();
+        last_command_time = millis();
+        Serial.println("{\"event\":\"estop\"}");
+        return;
+    }
+
+    if (strcmp(line, "RESUME") == 0)
+    {
+        if (estopped)
+        {
+            estopped = false;
+            stopMotors();
+            Serial.println("{\"event\":\"resumed\"}");
+        }
+        last_command_time = millis();
+        return;
+    }
+
     if (strcmp(line, "STOP") == 0)
     {
-        stopMotors();
+        // While estopped the motors stay braked; STOP must not release them.
+        if (!estopped)
+            stopMotors();
         last_command_time = millis();
         return;
     }
@@ -287,6 +335,12 @@ void processLine(const char* line)
         if (left < -MAX_RPM || left > MAX_RPM || right < -MAX_RPM || right > MAX_RPM)
         {
             sendError("out_of_range");
+            return;
+        }
+
+        if (estopped)
+        {
+            sendError("estopped");
             return;
         }
 
@@ -356,7 +410,8 @@ void sendStatus()
 
 void checkWatchdog(unsigned long now)
 {
-    if (now - last_command_time <= COMMAND_TIMEOUT_MS)
+    // Braked already; stopMotors() would release the brakes.
+    if (estopped || now - last_command_time <= COMMAND_TIMEOUT_MS)
         return;
 
     if (left_wheel.target_rpm != 0 || right_wheel.target_rpm != 0 || !left_motor.is_stopped() ||

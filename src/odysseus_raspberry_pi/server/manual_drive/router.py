@@ -1,4 +1,5 @@
 import logging
+import threading
 from dataclasses import asdict
 
 from fastapi import APIRouter
@@ -10,6 +11,10 @@ from odysseus_raspberry_pi.server.arduino import get_arduino_serial_comm
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/odysseus/manual-drive", tags=["drive"])
+
+# Emergency stop latch. It lives here rather than in the serial link so that it
+# survives the link being reopened; only POST /resume clears it.
+_estop = threading.Event()
 
 
 class DriveCommand(BaseModel):
@@ -29,6 +34,13 @@ def drive(cmd: DriveCommand):
     stick cannot restart a wheel that keeps faulting.
     """
     logger.debug("Received drive command: left_speed=%d, right_speed=%d", cmd.left_speed, cmd.right_speed)
+
+    if _estop.is_set():
+        arduino = get_arduino_serial_comm()
+        # Re-engage it if the Arduino was reset since, which clears its own latch.
+        if arduino is not None and not arduino.estopped:
+            arduino.emergency_stop()
+        return {"status": "estopped"}
 
     arduino = get_arduino_serial_comm()
     if arduino is None:
@@ -50,6 +62,34 @@ def drive(cmd: DriveCommand):
     return {"status": "ok"}
 
 
+@router.post("/estop")
+def estop():
+    """
+    Emergency stop: brake both motors at once and refuse drive commands until
+    POST /resume. Latched on the Pi even if the Arduino is not connected.
+    """
+    _estop.set()
+    logger.warning("Emergency stop requested")
+    arduino = get_arduino_serial_comm()
+    if arduino is None:
+        return {"status": "estopped", "arduino": "not connected"}
+    arduino.emergency_stop()
+    return {"status": "estopped"}
+
+
+@router.post("/resume")
+def resume():
+    """
+    Release the emergency stop. The motors stay still until the next drive command.
+    """
+    _estop.clear()
+    logger.info("Emergency stop released")
+    arduino = get_arduino_serial_comm()
+    if arduino is not None:
+        arduino.resume()
+    return {"status": "ok"}
+
+
 @router.get("/status")
 def status():
     """
@@ -58,12 +98,13 @@ def status():
     """
     arduino = get_arduino_serial_comm()
     if arduino is None:
-        return {"status": "arduino not connected"}
+        return {"status": "arduino not connected", "estop": _estop.is_set()}
 
     target = arduino.last_command
     fault = arduino.fault
     reply = {
         "max_rpm": MAX_RPM,
+        "estop": _estop.is_set(),
         "target": {"left": target.l, "right": target.r},
         "fault": asdict(fault) if fault is not None else None,
     }

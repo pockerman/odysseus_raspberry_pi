@@ -26,8 +26,12 @@ namespace odysseus
     // in a global constructor can be reset when the Arduino core initialises.
     void begin();
 
-    // Stops the motor
+    // Stops the motor by cutting the drive; it coasts to a halt.
     void stop();
+
+    // Stops the motor fast by shorting its terminals through the L298N
+    // (both inputs HIGH, enable full on). Held until the next command.
+    void brake();
 
     // Move the motor in the forward direction. This function simply sets the f_pin_ to HIGH and the b_pin_ to LOW
     void forward(const uint8_t speed);

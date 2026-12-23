@@ -101,6 +101,7 @@ class ArduinoSerialComm:
         self._latest_status: ArduinoStatus | None = None
         self._latest_status_at = 0.0
         self._fault: ArduinoFault | None = None
+        self._estopped = False
         self._last_command = MotorCMD.stop()
         self._closing = threading.Event()
         self._reader = threading.Thread(target=self._read_loop, name="arduino-serial-reader", daemon=True)
@@ -127,6 +128,12 @@ class ArduinoSerialComm:
         with self._state_lock:
             self._fault = None
 
+    @property
+    def estopped(self) -> bool:
+        """Whether the Arduino last reported its emergency stop as engaged."""
+        with self._state_lock:
+            return self._estopped
+
     def set_motor_speed(self, cmd: MotorCMD) -> None:
         """
         Send a motor command to the Arduino.
@@ -143,6 +150,24 @@ class ArduinoSerialComm:
         Send a stop command, halting both motors.
         """
         self.set_motor_speed(MotorCMD.stop())
+
+    def emergency_stop(self) -> None:
+        """
+        Brake both motors and make the Arduino refuse SET until resume().
+        """
+        self._write_line("ESTOP\n")
+
+    def resume(self) -> None:
+        """
+        Release the emergency stop. The targets stay 0 until the next SET.
+        """
+        self._write_line("RESUME\n")
+
+    def _write_line(self, line: str) -> None:
+        with self._write_lock:
+            self.serial.write(line.encode())
+            with self._state_lock:
+                self._last_command = MotorCMD.stop()
 
     def latest_status(self, max_age_s: float = 1.0) -> ArduinoStatus | None:
         """
@@ -161,6 +186,10 @@ class ArduinoSerialComm:
         self._closing.set()
         self._reader.join(timeout=2.0)
         self.serial.close()
+
+    def _set_estopped(self, value: bool) -> None:
+        with self._state_lock:
+            self._estopped = value
 
     def _stopped_by_arduino(self) -> None:
         # The Arduino zeroed its targets on its own; keep last_command in step.
@@ -208,7 +237,15 @@ class ArduinoSerialComm:
             self._stopped_by_arduino()
         elif message.get("event") == "ready":
             logger.info("Arduino reset and ready")
+            self._set_estopped(False)
             self._stopped_by_arduino()
+        elif message.get("event") == "estop":
+            logger.warning("Arduino emergency stop engaged")
+            self._set_estopped(True)
+            self._stopped_by_arduino()
+        elif message.get("event") == "resumed":
+            logger.info("Arduino emergency stop released")
+            self._set_estopped(False)
         elif message.get("event") == "watchdog_stop":
             logger.warning("Arduino stopped the motors: no command for 1 s")
             self._stopped_by_arduino()
