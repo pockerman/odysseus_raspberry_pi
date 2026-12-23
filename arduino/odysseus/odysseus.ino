@@ -5,7 +5,18 @@
 // The Arduino handles only the motors and their encoders; every other sensor is
 // connected to the Pi.
 //
-// Serial protocol: 115200 baud, one message per line ('\n', '\r' ignored).
+// Links: the same messages travel over MQTT (Uno R4 WiFi only) and over USB
+// serial, so either can drive the robot. Every outgoing message goes to both.
+//
+//   MQTT, to the Mosquitto broker on the Pi (see NETWORK SETTINGS below):
+//     odysseus/motors/cmd      Pi -> Arduino   one text command per message
+//     odysseus/motors/status   Arduino -> Pi   the status JSON below
+//     odysseus/motors/events   Arduino -> Pi   event, error and fault JSON
+//     odysseus/motors/online   Arduino -> Pi   retained "1" while connected; the
+//                                              broker sets "0" when the link drops
+//   Losing WiFi or the broker stops both motors.
+//
+//   USB serial: 115200 baud, one message per line ('\n', '\r' ignored).
 //
 //   Pi -> Arduino (text)
 //     SET <left> <right>   target wheel speeds in RPM, -MAX_RPM..MAX_RPM; positive is forward
@@ -17,7 +28,8 @@
 //     {"motors":{"left":<rpm>,"right":<rpm>},"encoders":{"left":<count>,"right":<count>}}
 //         every STATUS_INTERVAL_MS. motors: measured wheel speed in RPM.
 //         encoders: cumulative signed counts since reset, COUNTS_PER_WHEEL_REV per turn.
-//     {"event":"ready"}           once, after a reset; the counts restart at 0
+//     {"event":"ready"}           after a reset; the counts restart at 0. Over MQTT
+//                                 it is sent on the first connection after the reset
 //     {"event":"watchdog_stop"}   motors stopped: no command for COMMAND_TIMEOUT_MS
 //     {"event":"estop"}           emergency stop engaged (also sent again for a repeated ESTOP)
 //     {"event":"resumed"}         emergency stop released
@@ -38,7 +50,17 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+// Only the Uno R4 WiFi has a radio; the Minima builds with USB serial alone.
+#if defined(ARDUINO_UNOR4_WIFI)
+#define ODYSSEUS_HAS_WIFI 1
+#include <ArduinoMqttClient.h>
+#include <WiFiS3.h>
+#else
+#define ODYSSEUS_HAS_WIFI 0
+#endif
 
 using namespace odysseus;
 
@@ -85,6 +107,33 @@ constexpr float COUNTS_PER_WHEEL_REV = 4.0f * ENCODER_LINES_PER_MOTOR_REV * GEAR
 constexpr int MAX_RPM = 120;
 
 // ============================================================
+// NETWORK SETTINGS: FILL THESE IN BEFORE UPLOADING
+// ============================================================
+
+// Do not commit real values: revert these lines before `git commit`.
+// Set MQTT_ENABLED to false to drive over USB serial only.
+constexpr bool MQTT_ENABLED = true;
+const char WIFI_SSID[] = "your-wifi-name";
+const char WIFI_PASSWORD[] = "your-wifi-password";
+const char MQTT_BROKER[] = "192.168.1.10";  // the Pi's IP address or hostname
+constexpr uint16_t MQTT_PORT = 1883;
+const char MQTT_USERNAME[] = "your-mqtt-user";
+const char MQTT_PASSWORD[] = "your-mqtt-password";
+const char MQTT_CLIENT_ID[] = "odysseus-arduino";
+
+const char TOPIC_CMD[] = "odysseus/motors/cmd";
+const char TOPIC_STATUS[] = "odysseus/motors/status";
+const char TOPIC_EVENTS[] = "odysseus/motors/events";
+const char TOPIC_ONLINE[] = "odysseus/motors/online";
+
+// How long to wait between connection attempts. An attempt blocks the loop
+// for a few seconds, so the motors are stopped before each one.
+constexpr unsigned long NETWORK_RETRY_MS = 10000;
+
+// The broker marks the Arduino offline about 1.5 keep-alives after it goes quiet.
+constexpr unsigned long MQTT_KEEP_ALIVE_MS = 2000;
+
+// ============================================================
 // CONTROL SETTINGS
 // ============================================================
 
@@ -124,6 +173,9 @@ const SpeedController::Gains GAINS = {
 // Longest accepted line, without the terminator. "SET -120 -120" is 13.
 constexpr size_t MAX_LINE_LENGTH = 31;
 
+// Longest outgoing message; the status message is about 90 characters.
+constexpr size_t MAX_MESSAGE_LENGTH = 128;
+
 // ============================================================
 // DEVICES AND STATE
 // ============================================================
@@ -160,6 +212,59 @@ bool estopped = false;
 
 void onLeftEncoder() { left_encoder.update(); }
 void onRightEncoder() { right_encoder.update(); }
+
+#if ODYSSEUS_HAS_WIFI
+WiFiClient wifi_client;
+MqttClient mqtt_client(wifi_client);
+bool mqtt_was_connected = false;
+bool ready_published = false;
+unsigned long last_network_attempt = 0;
+bool network_attempted = false;
+#endif
+
+// ============================================================
+// OUTGOING MESSAGES
+// ============================================================
+
+bool mqttConnected()
+{
+#if ODYSSEUS_HAS_WIFI
+    return MQTT_ENABLED && mqtt_client.connected();
+#else
+    return false;
+#endif
+}
+
+void publish(const char* topic, const char* payload, bool retain = false, uint8_t qos = 0)
+{
+#if ODYSSEUS_HAS_WIFI
+    if (!mqttConnected())
+        return;
+    mqtt_client.beginMessage(topic, static_cast<unsigned long>(strlen(payload)), retain, qos);
+    mqtt_client.print(payload);
+    mqtt_client.endMessage();
+#else
+    (void)topic;
+    (void)payload;
+    (void)retain;
+    (void)qos;
+#endif
+}
+
+// Sends one message on both links: a line on USB serial, and a message on
+// MQTT if it is connected.
+void emit(const char* topic, const char* json)
+{
+    Serial.println(json);
+    publish(topic, json);
+}
+
+void emitEvent(const char* event)
+{
+    char buffer[MAX_MESSAGE_LENGTH];
+    snprintf(buffer, sizeof(buffer), "{\"event\":\"%s\"}", event);
+    emit(TOPIC_EVENTS, buffer);
+}
 
 // ============================================================
 // MOTOR CONTROL
@@ -241,11 +346,9 @@ const char* checkFault(Wheel& wheel, float duty, unsigned long now)
 
 void reportFault(const Wheel& wheel, const char* reason)
 {
-    Serial.print("{\"fault\":\"");
-    Serial.print(reason);
-    Serial.print("\",\"wheel\":\"");
-    Serial.print(wheel.name);
-    Serial.println("\"}");
+    char buffer[MAX_MESSAGE_LENGTH];
+    snprintf(buffer, sizeof(buffer), "{\"fault\":\"%s\",\"wheel\":\"%s\"}", reason, wheel.name);
+    emit(TOPIC_EVENTS, buffer);
 }
 
 // Measures the wheel's speed over the last dt_s seconds and sets the duty.
@@ -285,9 +388,9 @@ const char* controlWheel(Wheel& wheel, float dt_s, unsigned long now)
 
 void sendError(const char* reason)
 {
-    Serial.print("{\"error\":\"");
-    Serial.print(reason);
-    Serial.println("\"}");
+    char buffer[MAX_MESSAGE_LENGTH];
+    snprintf(buffer, sizeof(buffer), "{\"error\":\"%s\"}", reason);
+    emit(TOPIC_EVENTS, buffer);
 }
 
 void processLine(const char* line)
@@ -300,7 +403,7 @@ void processLine(const char* line)
     {
         emergencyStop();
         last_command_time = millis();
-        Serial.println("{\"event\":\"estop\"}");
+        emitEvent("estop");
         return;
     }
 
@@ -310,7 +413,7 @@ void processLine(const char* line)
         {
             estopped = false;
             stopMotors();
-            Serial.println("{\"event\":\"resumed\"}");
+            emitEvent("resumed");
         }
         last_command_time = millis();
         return;
@@ -391,18 +494,136 @@ void readSerial()
 // STATUS
 // ============================================================
 
+// Writes value with one decimal, e.g. -12.3, without printf's float support.
+void formatTenths(char* out, size_t size, float value)
+{
+    const long tenths = lroundf(value * 10.0f);
+    const unsigned long magnitude = static_cast<unsigned long>(labs(tenths));
+    snprintf(out, size, "%s%lu.%lu", tenths < 0 ? "-" : "", magnitude / 10, magnitude % 10);
+}
+
 void sendStatus()
 {
-    Serial.print("{\"motors\":{\"left\":");
-    Serial.print(left_wheel.measured_rpm, 1);
-    Serial.print(",\"right\":");
-    Serial.print(right_wheel.measured_rpm, 1);
-    Serial.print("},\"encoders\":{\"left\":");
-    Serial.print(left_wheel.last_count);
-    Serial.print(",\"right\":");
-    Serial.print(right_wheel.last_count);
-    Serial.println("}}");
+    char left_rpm[16];
+    char right_rpm[16];
+    formatTenths(left_rpm, sizeof(left_rpm), left_wheel.measured_rpm);
+    formatTenths(right_rpm, sizeof(right_rpm), right_wheel.measured_rpm);
+
+    char buffer[MAX_MESSAGE_LENGTH];
+    snprintf(buffer, sizeof(buffer), "{\"motors\":{\"left\":%s,\"right\":%s},\"encoders\":{\"left\":%ld,\"right\":%ld}}",
+             left_rpm, right_rpm, left_wheel.last_count, right_wheel.last_count);
+    emit(TOPIC_STATUS, buffer);
 }
+
+// ============================================================
+// MQTT LINK
+// ============================================================
+
+#if ODYSSEUS_HAS_WIFI
+// One MQTT message is one command, read like a serial line.
+void onMqttMessage(int size)
+{
+    char line[MAX_LINE_LENGTH + 1];
+    size_t length = 0;
+    bool overflow = false;
+
+    while (mqtt_client.available())
+    {
+        const char c = static_cast<char>(mqtt_client.read());
+        if (c == '\r' || c == '\n')
+            continue;
+        if (length < MAX_LINE_LENGTH)
+            line[length++] = c;
+        else
+            overflow = true;
+    }
+    (void)size;
+
+    if (overflow)
+    {
+        sendError("line_too_long");
+        return;
+    }
+    line[length] = '\0';
+    processLine(line);
+}
+
+bool connectMqtt()
+{
+    if (WiFi.status() != WL_CONNECTED)
+    {
+        WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+        if (WiFi.status() != WL_CONNECTED)
+            return false;
+    }
+
+    mqtt_client.setId(MQTT_CLIENT_ID);
+    mqtt_client.setUsernamePassword(MQTT_USERNAME, MQTT_PASSWORD);
+    mqtt_client.setKeepAliveInterval(MQTT_KEEP_ALIVE_MS);
+    mqtt_client.setCleanSession(true);
+
+    // The broker publishes this if the Arduino vanishes without disconnecting.
+    mqtt_client.beginWill(TOPIC_ONLINE, true, 1);
+    mqtt_client.print("0");
+    mqtt_client.endWill();
+
+    if (!mqtt_client.connect(MQTT_BROKER, MQTT_PORT))
+    {
+        char buffer[MAX_MESSAGE_LENGTH];
+        snprintf(buffer, sizeof(buffer), "{\"event\":\"mqtt_connect_failed\",\"code\":%d}", mqtt_client.connectError());
+        Serial.println(buffer);
+        return false;
+    }
+
+    mqtt_client.onMessage(onMqttMessage);
+    mqtt_client.subscribe(TOPIC_CMD, 1);
+    publish(TOPIC_ONLINE, "1", true, 1);
+    return true;
+}
+
+// Keeps WiFi and MQTT up. Losing them stops the motors, since commands can no
+// longer arrive; a reconnect attempt blocks, so the motors stop first.
+void maintainMqtt(unsigned long now)
+{
+    if (!MQTT_ENABLED)
+        return;
+
+    if (mqtt_client.connected())
+    {
+        mqtt_client.poll();
+        return;
+    }
+
+    if (mqtt_was_connected)
+    {
+        mqtt_was_connected = false;
+        if (!estopped)
+            stopMotors();
+        Serial.println("{\"event\":\"mqtt_disconnected\"}");
+    }
+
+    if (network_attempted && now - last_network_attempt < NETWORK_RETRY_MS)
+        return;
+    network_attempted = true;
+
+    // Braked motors stay braked; anything else stops while the loop is blocked.
+    if (!estopped)
+        stopMotors();
+    const bool connected = connectMqtt();
+    last_network_attempt = millis();
+
+    if (!connected)
+        return;
+
+    mqtt_was_connected = true;
+    if (!ready_published)
+    {
+        ready_published = true;
+        publish(TOPIC_EVENTS, "{\"event\":\"ready\"}");
+    }
+    emitEvent("mqtt_connected");
+}
+#endif
 
 // ============================================================
 // WATCHDOG
@@ -418,7 +639,7 @@ void checkWatchdog(unsigned long now)
         !right_motor.is_stopped())
     {
         stopMotors();
-        Serial.println("{\"event\":\"watchdog_stop\"}");
+        emitEvent("watchdog_stop");
     }
 }
 
@@ -452,6 +673,10 @@ void setup()
 void loop()
 {
     readSerial();
+
+#if ODYSSEUS_HAS_WIFI
+    maintainMqtt(millis());
+#endif
 
     unsigned long now = millis();
 

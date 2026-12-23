@@ -80,7 +80,7 @@ def test_status_reports_target_measured_and_encoders(robot):
 
 
 def test_endpoints_report_a_missing_arduino(monkeypatch):
-    monkeypatch.setattr(router, "get_arduino_serial_comm", lambda: None)
+    monkeypatch.setattr(router, "get_arduino_link", lambda: None)
     assert drive(DriveCommand(left_speed=10, right_speed=10)) == {"status": "arduino not connected"}
     assert status() == {"status": "arduino not connected", "estop": False}
 
@@ -119,7 +119,7 @@ def test_estop_is_re_engaged_after_an_arduino_reset(robot):
 
 
 def test_estop_latches_even_without_an_arduino(monkeypatch):
-    monkeypatch.setattr(router, "get_arduino_serial_comm", lambda: None)
+    monkeypatch.setattr(router, "get_arduino_link", lambda: None)
     assert estop() == {"status": "estopped", "arduino": "not connected"}
     assert drive(DriveCommand(left_speed=50, right_speed=50)) == {"status": "estopped"}
     assert status() == {"status": "arduino not connected", "estop": True}
