@@ -138,6 +138,33 @@ For example:
 - **Serial port.** An Uno R4 appears as `/dev/ttyACM0`, the default. Set `ODYSSEUS_ARDUINO_PORT` to use another path, such as
   the stable one under `/dev/serial/by-id/`.
 
+## Front distance sensor
+
+An HC-SR04 ultrasonic sensor at the front, read by the Raspberry Pi through `gpiozero` with the `lgpio` backend
+(`RPi.GPIO` does not work on the Pi 5).
+
+| HC-SR04 | Raspberry Pi |
+|---------|--------------|
+| VCC | 5 V (physical pin 2 or 4) |
+| GND | GND (e.g. physical pin 39) |
+| TRIG | GPIO20 (physical pin 38) |
+| ECHO | GPIO21 (physical pin 40), **through a voltage divider** |
+
+ECHO outputs 5 V and the Pi's GPIO takes at most 3.3 V. Use a divider: 1 kΩ from ECHO to GPIO21, and 2 kΩ from
+GPIO21 to GND, which gives about 3.3 V.
+
+- **Reading.** `sensors/hcsr04.py` pings continuously and averages the last 3 readings, up to 200 cm; anything
+  farther reads 200. If no echo returns for 0.5 s (a loose wire, a dead sensor) the distance is unknown rather than
+  the last good value.
+- **Blocking.** `server/obstacle.py` checks the distance every 50 ms. Closer than 20 cm it stops the motors if the
+  robot is commanded forward, and the drive endpoint refuses forward commands with `{"status":"obstacle",...}`.
+  Forward means `left + right > 0`; reversing and turning on the spot still work, so the robot can get clear.
+- **No sensor.** While the sensor is unavailable nothing is blocked, the page shows "sensor unavailable", and the
+  server retries opening the GPIO every 10 s.
+- **Page.** The manual drive page shows the front distance, in red when it is too close, with a banner while
+  forward motion is blocked. `GET /odysseus/sensors/distance` returns `front_cm`, `obstacle` and `stop_cm`.
+- **Settings.** `ODYSSEUS_FRONT_TRIG_GPIO` (20), `ODYSSEUS_FRONT_ECHO_GPIO` (21) and `ODYSSEUS_OBSTACLE_STOP_CM` (20).
+
 ## Sensor Modeling
 
 \begin{equation}

@@ -124,9 +124,11 @@ After=network-online.target mosquitto.service
 Type=simple
 User={ssh_user}
 Group={ssh_user}
-SupplementaryGroups=dialout video
+SupplementaryGroups=dialout video gpio
 WorkingDirectory={remote_dir}
 Environment=PYTHONUNBUFFERED=1
+# lgpio (the HC-SR04's GPIO backend) writes small notification files here.
+Environment=LG_WD=/tmp
 EnvironmentFile=-{env_file}
 ExecStart={remote_dir}/.venv/bin/uvicorn odysseus_raspberry_pi.server.main:app --host {web_host} --port {web_port}
 Restart=on-failure
