@@ -6,13 +6,13 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from odysseus_raspberry_pi.control import MAX_RPM, MotorCMD, MotorCMDType, percent_to_rpm
-from odysseus_raspberry_pi.server.arduino import get_arduino_serial_comm
+from odysseus_raspberry_pi.server.arduino import get_arduino_link
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/odysseus/manual-drive", tags=["drive"])
 
-# Emergency stop latch. It lives here rather than in the serial link so that it
+# Emergency stop latch. It lives here rather than in the Arduino link so that it
 # survives the link being reopened; only POST /resume clears it.
 _estop = threading.Event()
 
@@ -36,13 +36,13 @@ def drive(cmd: DriveCommand):
     logger.debug("Received drive command: left_speed=%d, right_speed=%d", cmd.left_speed, cmd.right_speed)
 
     if _estop.is_set():
-        arduino = get_arduino_serial_comm()
+        arduino = get_arduino_link()
         # Re-engage it if the Arduino was reset since, which clears its own latch.
         if arduino is not None and not arduino.estopped:
             arduino.emergency_stop()
         return {"status": "estopped"}
 
-    arduino = get_arduino_serial_comm()
+    arduino = get_arduino_link()
     if arduino is None:
         return {"status": "arduino not connected"}
 
@@ -70,7 +70,7 @@ def estop():
     """
     _estop.set()
     logger.warning("Emergency stop requested")
-    arduino = get_arduino_serial_comm()
+    arduino = get_arduino_link()
     if arduino is None:
         return {"status": "estopped", "arduino": "not connected"}
     arduino.emergency_stop()
@@ -84,7 +84,7 @@ def resume():
     """
     _estop.clear()
     logger.info("Emergency stop released")
-    arduino = get_arduino_serial_comm()
+    arduino = get_arduino_link()
     if arduino is not None:
         arduino.resume()
     return {"status": "ok"}
@@ -96,7 +96,7 @@ def status():
     Report the target and measured speed of each wheel, in RPM, and the
     cumulative encoder counts, from the Arduino's latest status.
     """
-    arduino = get_arduino_serial_comm()
+    arduino = get_arduino_link()
     if arduino is None:
         return {"status": "arduino not connected", "estop": _estop.is_set()}
 

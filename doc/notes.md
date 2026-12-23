@@ -59,10 +59,46 @@ Two faults stop both motors and are reported to the Pi:
 
 After a fault the Pi refuses motion commands until the joystick is released.
 
-### Serial protocol
+### Links: MQTT and USB serial
 
-The Raspberry Pi and the Arduino talk over USB serial at 115200 baud, one message per line. The Pi sends text
-commands; the Arduino sends one JSON object per line.
+The Pi and the Arduino use the same messages over two links, and the Arduino accepts commands from both and sends
+every message on both:
+
+- **MQTT** (the default; Uno R4 WiFi only). The Arduino joins the WiFi and connects to the Mosquitto broker on the Pi
+  (port 1883, password login; see `deploy/deploy_mqtt.py`). Fill in the WiFi and broker settings under
+  `NETWORK SETTINGS` in `odysseus.ino` before uploading, and revert them before committing.
+
+  | Topic | Direction | Payload |
+  |-------|-----------|---------|
+  | `odysseus/motors/cmd` | Pi to Arduino | One text command per message, without a newline |
+  | `odysseus/motors/status` | Arduino to Pi | The status JSON, every 50 ms |
+  | `odysseus/motors/events` | Arduino to Pi | Event, error and fault JSON |
+  | `odysseus/motors/online` | Arduino to Pi | Retained `1` while the Arduino is connected; the broker sets `0` (the Arduino's will) when it drops |
+
+  `ESTOP`, `RESUME` and `STOP` are published with QoS 1, `SET` with QoS 0, since the page repeats it every 250 ms.
+  The Arduino also sends `{"event":"mqtt_connected"}` on every connection, and `{"event":"ready"}` on the first one
+  after a reset.
+- **USB serial,** 115200 baud, one message per line. Set `ODYSSEUS_ARDUINO_LINK=serial` on the Pi to use it; on the
+  Arduino it always works, so it also serves for debugging from a laptop.
+
+The server's settings are environment variables: `ODYSSEUS_ARDUINO_LINK` (`mqtt` or `serial`), `ODYSSEUS_MQTT_HOST`
+(`localhost`), `ODYSSEUS_MQTT_PORT` (`1883`), `ODYSSEUS_MQTT_USERNAME`, `ODYSSEUS_MQTT_PASSWORD` and
+`ODYSSEUS_ARDUINO_PORT`. `deploy/deploy_web_server.py` writes them to `/etc/odysseus/odysseus-web.env`, readable only
+by root, taking the broker login from `ODYSSEUS_MQTT_USERNAME`/`ODYSSEUS_MQTT_PASSWORD` or else from `.env.js`.
+
+- **Losing the link.** When the Arduino loses WiFi or the broker it stops both motors (an emergency stop stays
+  braked) and tries to reconnect every 10 s. Each attempt blocks the Arduino for a few seconds, and it stops the
+  motors first, so driving over USB serial while the WiFi is unavailable is interrupted every 10 s: set
+  `MQTT_ENABLED` to `false` to drive over serial only.
+- **Noticing it on the Pi.** The page shows "no data" within 1 s of the status messages stopping. The broker marks
+  the Arduino offline as soon as its connection closes, but for an Arduino that hangs or loses power the broker
+  takes about 3 to 10 s.
+- **One Arduino per broker.** The Arduino connects as `odysseus-arduino`. A second client with that id makes the
+  broker drop the first, and the two keep knocking each other off.
+
+### Protocol
+
+The Pi sends text commands; the Arduino sends JSON objects.
 
 | Direction | Message | Meaning |
 |-----------|---------|---------|
@@ -95,10 +131,11 @@ For example:
   sending while the robot moves. The manual drive page resends the held joystick position every 250 ms.
 - **Speeds.** The joystick works in percent, -100 to 100. `percent_to_rpm` in `control/motor_cmd.py` converts it to
   RPM; `MotorCMD` holds the targets and produces the line above.
-- **Reading.** `ArduinoSerialComm` reads every line on a background thread and keeps the latest status and any fault.
+- **Reading.** `ArduinoLink` (in `comm/arduino_link.py`) keeps the latest status and any fault from the messages
+  that `ArduinoMqttComm` or `ArduinoSerialComm` receives on a background thread.
   `GET /odysseus/manual-drive/status` returns the targets, measured speeds, encoder counts and fault, and the manual
   drive page shows them in a table and a speed chart.
-- **Port.** An Uno R4 appears as `/dev/ttyACM0`, the default. Set `ODYSSEUS_ARDUINO_PORT` to use another path, such as
+- **Serial port.** An Uno R4 appears as `/dev/ttyACM0`, the default. Set `ODYSSEUS_ARDUINO_PORT` to use another path, such as
   the stable one under `/dev/serial/by-id/`.
 
 ## Sensor Modeling
