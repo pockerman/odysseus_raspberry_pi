@@ -128,3 +128,26 @@ def test_link_reports_closed_after_close(link):
     comm.close()
     assert not comm.is_open
     assert port.closed
+
+
+def test_estop_and_resume_are_sent_and_tracked(link):
+    comm, port = link
+    comm.set_motor_speed(MotorCMD(l=60, r=60, cmd_type=MotorCMDType.SET))
+    comm.emergency_stop()
+    assert port.written[-1] == b"ESTOP\n"
+    assert comm.last_command.is_stop
+
+    port.feed('{"event":"estop"}')
+    assert wait_for(lambda: comm.estopped)
+    comm.resume()
+    assert port.written[-1] == b"RESUME\n"
+    port.feed('{"event":"resumed"}')
+    assert wait_for(lambda: not comm.estopped)
+
+
+def test_reset_clears_the_reported_estop(link):
+    comm, port = link
+    port.feed('{"event":"estop"}')
+    assert wait_for(lambda: comm.estopped)
+    port.feed('{"event":"ready"}')
+    assert wait_for(lambda: not comm.estopped)

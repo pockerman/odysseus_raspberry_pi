@@ -67,12 +67,15 @@ commands; the Arduino sends one JSON object per line.
 | Direction | Message | Meaning |
 |-----------|---------|---------|
 | Pi to Arduino | `SET <left> <right>` | Target wheel speeds, integer RPM, -`MAX_RPM` to `MAX_RPM`; positive is forward |
-| Pi to Arduino | `STOP` | Stop both motors |
+| Pi to Arduino | `STOP` | Stop both motors; they coast to a halt |
+| Pi to Arduino | `ESTOP` | Emergency stop: brake both motors and refuse `SET` until `RESUME` |
+| Pi to Arduino | `RESUME` | Release the emergency stop; the motors stay still until the next `SET` |
 | Arduino to Pi | `{"motors":{"left":<rpm>,"right":<rpm>},"encoders":{"left":<count>,"right":<count>}}` | Every 50 ms: measured wheel speeds and cumulative signed encoder counts |
 | Arduino to Pi | `{"event":"ready"}` | Once after a reset; the counts restart at 0 |
 | Arduino to Pi | `{"event":"watchdog_stop"}` | Motors stopped because no command arrived for 1 s |
+| Arduino to Pi | `{"event":"estop"}`, `{"event":"resumed"}` | The emergency stop was engaged or released |
 | Arduino to Pi | `{"fault":"<reason>","wheel":"left"\|"right"}` | Motors stopped; see above |
-| Arduino to Pi | `{"error":"<reason>"}` | The last line was rejected: `unknown_command`, `out_of_range` or `line_too_long` |
+| Arduino to Pi | `{"error":"<reason>"}` | The last line was rejected: `unknown_command`, `out_of_range`, `line_too_long`, or `estopped` (a `SET` during an emergency stop) |
 
 For example:
 
@@ -80,6 +83,14 @@ For example:
 {"motors":{"left":59.8,"right":60.4},"encoders":{"left":15872,"right":15790}}
 ```
 
+- **Emergency stop.** The STOP button at the top of the manual drive page, or the space bar, calls
+  `POST /odysseus/manual-drive/estop`. The Pi sends `ESTOP`, which brakes both motors by shorting them through the
+  L298N (both inputs HIGH, enable full on) instead of letting them coast. The stop is latched twice:
+  - **On the Arduino,** which refuses `SET` and keeps braking through `STOP` and the watchdog.
+  - **On the Pi,** which refuses drive commands even while the Arduino is disconnected, and sends `ESTOP` again if
+    the Arduino was reset in the meantime.
+
+  Only the RESUME button (`POST /odysseus/manual-drive/resume`) releases it; the space bar never does.
 - **Watchdog.** The Arduino stops both motors if no valid `SET` or `STOP` arrives for 1 s, so the Pi has to keep
   sending while the robot moves. The manual drive page resends the held joystick position every 250 ms.
 - **Speeds.** The joystick works in percent, -100 to 100. `percent_to_rpm` in `control/motor_cmd.py` converts it to

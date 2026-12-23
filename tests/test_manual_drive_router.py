@@ -7,7 +7,14 @@ import pytest
 import odysseus_raspberry_pi.server.arduino as arduino_module
 from odysseus_raspberry_pi.control import MAX_RPM
 from odysseus_raspberry_pi.server.manual_drive import router
-from odysseus_raspberry_pi.server.manual_drive.router import DriveCommand, drive, status
+from odysseus_raspberry_pi.server.manual_drive.router import DriveCommand, drive, estop, resume, status
+
+
+@pytest.fixture(autouse=True)
+def no_estop():
+    router._estop.clear()
+    yield
+    router._estop.clear()
 
 
 @pytest.fixture
@@ -64,6 +71,7 @@ def test_status_reports_target_measured_and_encoders(robot):
     assert status() == {
         "status": "ok",
         "max_rpm": MAX_RPM,
+        "estop": False,
         "target": {"left": MAX_RPM // 2, "right": MAX_RPM // 2},
         "fault": None,
         "motors": {"left": 58.2, "right": 61.0},
@@ -74,4 +82,44 @@ def test_status_reports_target_measured_and_encoders(robot):
 def test_endpoints_report_a_missing_arduino(monkeypatch):
     monkeypatch.setattr(router, "get_arduino_serial_comm", lambda: None)
     assert drive(DriveCommand(left_speed=10, right_speed=10)) == {"status": "arduino not connected"}
-    assert status() == {"status": "arduino not connected"}
+    assert status() == {"status": "arduino not connected", "estop": False}
+
+
+def test_estop_brakes_and_blocks_driving_until_resume(robot):
+    comm, port = robot
+    drive(DriveCommand(left_speed=50, right_speed=50))
+    assert estop() == {"status": "estopped"}
+    assert port.written[-1] == b"ESTOP\n"
+    assert comm.last_command.is_stop
+    assert status()["estop"] is True
+
+    port.feed('{"event":"estop"}')
+    assert wait_for(lambda: comm.estopped)
+    sent = len(port.written)
+    assert drive(DriveCommand(left_speed=50, right_speed=50)) == {"status": "estopped"}
+    assert len(port.written) == sent, "nothing is sent while the Arduino reports it is estopped"
+
+    assert resume() == {"status": "ok"}
+    assert port.written[-1] == b"RESUME\n"
+    assert status()["estop"] is False
+    assert drive(DriveCommand(left_speed=50, right_speed=50)) == {"status": "ok"}
+    assert port.written[-1] == f"SET {MAX_RPM // 2} {MAX_RPM // 2}\n".encode()
+
+
+def test_estop_is_re_engaged_after_an_arduino_reset(robot):
+    comm, port = robot
+    estop()
+    port.feed('{"event":"estop"}')
+    assert wait_for(lambda: comm.estopped)
+    port.feed('{"event":"ready"}')
+    assert wait_for(lambda: not comm.estopped)
+
+    assert drive(DriveCommand(left_speed=50, right_speed=50)) == {"status": "estopped"}
+    assert port.written[-1] == b"ESTOP\n"
+
+
+def test_estop_latches_even_without_an_arduino(monkeypatch):
+    monkeypatch.setattr(router, "get_arduino_serial_comm", lambda: None)
+    assert estop() == {"status": "estopped", "arduino": "not connected"}
+    assert drive(DriveCommand(left_speed=50, right_speed=50)) == {"status": "estopped"}
+    assert status() == {"status": "arduino not connected", "estop": True}

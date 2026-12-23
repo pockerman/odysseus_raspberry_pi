@@ -20,6 +20,13 @@
         #arduinoBadge { padding: 4px 12px; border-radius: 999px; color: #fff; font-weight: bold; background: #757575; }
         #arduinoBadge.connected { background: #1e7b34; }
         #arduinoBadge.disconnected { background: #b3261e; }
+        #estopBtn { display: block; margin: 16px auto; width: 220px; padding: 18px 0; font-size: 1.6em; font-weight: bold;
+                    color: #fff; background: #c62828; border: 4px solid #7f0000; border-radius: 12px; cursor: pointer;
+                    touch-action: manipulation; user-select: none; }
+        #estopBtn:active { background: #8e0000; }
+        #estopBtn.engaged { background: #2e7d32; border-color: #1b5e20; font-size: 1.3em; }
+        #estopBanner { display: none; margin: 8px auto; padding: 8px 12px; max-width: 480px; font-weight: bold;
+                       background: #fff3cd; color: #6d4c00; border: 1px solid #e0c36a; }
     </style>
 </head>
 <body>
@@ -27,6 +34,9 @@
         <h1>Odysseus Manual Drive</h1>
         <span id="arduinoBadge" role="status">Arduino: checking</span>
     </header>
+
+    <button id="estopBtn" type="button" title="Emergency stop (space bar)">STOP</button>
+    <div id="estopBanner" role="alert">Emergency stop engaged: the motors are braked. Press Resume to drive again.</div>
     <a href="/">Back</a>
     {% include "_power_off_button.html" %}
 
@@ -60,6 +70,10 @@
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <script>
         function el(id) { return document.getElementById(id); }
+
+        // Last stick position sent, in percent; resent while non-zero.
+        var lastLeftSpeed = 0;
+        var lastRightSpeed = 0;
 
         // ---------------------------------------------------------------
         // Motors: target and measured speed, encoder counts, faults
@@ -122,11 +136,63 @@
             badge.className = state === 'ok' ? 'connected' : 'disconnected';
         }
 
+        // ---------------------------------------------------------------
+        // Emergency stop
+        // ---------------------------------------------------------------
+
+        var estopped = false;
+
+        function showEstop(engaged) {
+            estopped = engaged;
+            var btn = el('estopBtn');
+            btn.textContent = engaged ? 'RESUME' : 'STOP';
+            btn.className = engaged ? 'engaged' : '';
+            btn.title = engaged ? 'Release the emergency stop' : 'Emergency stop (space bar)';
+            el('estopBanner').style.display = engaged ? 'block' : 'none';
+        }
+
+        function emergencyStop() {
+            // Stop resending the stick at once, before the server answers.
+            lastLeftSpeed = 0;
+            lastRightSpeed = 0;
+            showEstop(true);
+            fetch('/odysseus/manual-drive/estop', { method: 'POST' }).catch(function () {});
+        }
+
+        function resumeDriving() {
+            fetch('/odysseus/manual-drive/resume', { method: 'POST' })
+                .then(function (response) { if (response.ok) { showEstop(false); } })
+                .catch(function () {});
+        }
+
+        // pointerdown rather than click: it fires on press, not on release.
+        el('estopBtn').addEventListener('pointerdown', function (event) {
+            event.preventDefault();
+            if (estopped) {
+                resumeDriving();
+            } else {
+                emergencyStop();
+            }
+        });
+
+        // Space stops; it never resumes, so a stray key press cannot start the robot.
+        document.addEventListener('keydown', function (event) {
+            if (event.code === 'Space' && !event.repeat) {
+                event.preventDefault();
+                if (!estopped) {
+                    emergencyStop();
+                }
+            }
+        });
+
         function pollStatus() {
             fetch('/odysseus/manual-drive/status')
                 .then(function (response) { return response.json(); })
                 .then(function (data) {
                     showArduinoState(data.status);
+                    if (data.estop !== undefined) {
+                        showEstop(data.estop);
+                    }
                     if (data.target === undefined) {
                         return;
                     }
@@ -186,15 +252,19 @@
 
         // The Arduino stops the motors if no command arrives for 1 s, so a
         // held stick is resent at this interval. Releasing it sends 0, 0.
+        // (lastLeftSpeed and lastRightSpeed are declared at the top.)
         var DRIVE_REPEAT_INTERVAL_MS = 250;
-        var lastLeftSpeed = 0;
-        var lastRightSpeed = 0;
 
         function clampSpeed(value) {
             return Math.max(-100, Math.min(100, Math.round(value)));
         }
 
         function sendDriveCommand(leftSpeed, rightSpeed) {
+            if (estopped) {
+                lastLeftSpeed = 0;
+                lastRightSpeed = 0;
+                return;
+            }
             lastLeftSpeed = leftSpeed;
             lastRightSpeed = rightSpeed;
             fetch('/odysseus/manual-drive/drive', {
@@ -203,7 +273,10 @@
                 body: JSON.stringify({ left_speed: leftSpeed, right_speed: rightSpeed }),
             })
                 .then(function (response) { return response.json(); })
-                .then(function (data) { if (data.status === 'fault') { showFault(data.fault); } })
+                .then(function (data) {
+                    if (data.status === 'fault') { showFault(data.fault); }
+                    if (data.status === 'estopped') { showEstop(true); }
+                })
                 .catch(function () {});
         }
 
