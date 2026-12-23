@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from odysseus_raspberry_pi.control import MAX_RPM, MotorCMD, MotorCMDType, percent_to_rpm
 from odysseus_raspberry_pi.server.arduino import get_arduino_link
+from odysseus_raspberry_pi.server.obstacle import get_obstacle_guard
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,10 @@ def drive(cmd: DriveCommand):
     repeats commands while driving. After the Arduino reports a fault, motion
     commands are refused until a stop (stick released) clears it, so a held
     stick cannot restart a wheel that keeps faulting.
+
+    Forward motion is refused, and the motors stopped, while the front sensor
+    sees an obstacle closer than the stop distance; reversing and turning on
+    the spot are still allowed, so the robot can get away from it.
     """
     logger.debug("Received drive command: left_speed=%d, right_speed=%d", cmd.left_speed, cmd.right_speed)
 
@@ -57,6 +62,11 @@ def drive(cmd: DriveCommand):
     if fault is not None:
         arduino.stop()
         return {"status": "fault", "fault": asdict(fault)}
+
+    guard = get_obstacle_guard()
+    if guard.blocks(motor_cmd):
+        arduino.stop()
+        return {"status": "obstacle", "front_cm": guard.distance_cm(), "stop_cm": guard.stop_cm}
 
     arduino.set_motor_speed(motor_cmd)
     return {"status": "ok"}

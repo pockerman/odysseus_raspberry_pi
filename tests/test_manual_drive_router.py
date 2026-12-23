@@ -5,9 +5,32 @@ import time
 import pytest
 
 import odysseus_raspberry_pi.server.arduino as arduino_module
+import odysseus_raspberry_pi.server.obstacle as obstacle_module
 from odysseus_raspberry_pi.control import MAX_RPM
 from odysseus_raspberry_pi.server.manual_drive import router
 from odysseus_raspberry_pi.server.manual_drive.router import DriveCommand, drive, estop, resume, status
+
+
+class FakeGuard:
+    """Stands in for the obstacle guard: no GPIO, distance set by the test."""
+
+    stop_cm = 20.0
+
+    def __init__(self):
+        self.front_cm = None
+
+    def distance_cm(self):
+        return self.front_cm
+
+    def blocks(self, cmd):
+        return obstacle_module.moves_forward(cmd) and self.front_cm is not None and self.front_cm < self.stop_cm
+
+
+@pytest.fixture(autouse=True)
+def guard(monkeypatch):
+    fake = FakeGuard()
+    monkeypatch.setattr(obstacle_module, "_guard", fake)
+    return fake
 
 
 @pytest.fixture(autouse=True)
@@ -123,3 +146,26 @@ def test_estop_latches_even_without_an_arduino(monkeypatch):
     assert estop() == {"status": "estopped", "arduino": "not connected"}
     assert drive(DriveCommand(left_speed=50, right_speed=50)) == {"status": "estopped"}
     assert status() == {"status": "arduino not connected", "estop": True}
+
+
+def test_obstacle_refuses_forward_motion_but_not_reversing_or_turning(robot, guard):
+    _, port = robot
+    guard.front_cm = 12.0
+    reply = drive(DriveCommand(left_speed=50, right_speed=50))
+    assert reply == {"status": "obstacle", "front_cm": 12.0, "stop_cm": 20.0}
+    assert port.written == [b"STOP\n"]
+
+    assert drive(DriveCommand(left_speed=-50, right_speed=-50)) == {"status": "ok"}
+    assert drive(DriveCommand(left_speed=50, right_speed=-50)) == {"status": "ok"}
+
+    guard.front_cm = 40.0
+    assert drive(DriveCommand(left_speed=50, right_speed=50)) == {"status": "ok"}
+    assert port.written[-1] == f"SET {MAX_RPM // 2} {MAX_RPM // 2}\n".encode()
+
+
+def test_distance_endpoint(guard):
+    from odysseus_raspberry_pi.server.sensors.router import distance
+
+    assert distance()["status"] == "unavailable"
+    guard.front_cm = 12.34
+    assert distance() == {"status": "ok", "front_cm": 12.3, "rear_cm": None, "obstacle": True, "stop_cm": 20.0}

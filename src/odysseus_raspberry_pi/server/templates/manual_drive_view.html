@@ -7,7 +7,10 @@
     <style>
         body { font-family: sans-serif; text-align: center; }
         #viewRow { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 20px; margin: 20px auto; }
+        #cameraCol { max-width: 100%; width: 480px; }
         #cameraFeed { max-width: 100%; width: 480px; display: block; }
+        #sonar { margin: 8px 0 0; text-align: left; font-size: 1.1em; font-variant-numeric: tabular-nums; }
+        #sonar p { margin: 2px 0; }
         #speedChartWrap { max-width: 100%; width: 480px; }
         #joyDiv { width: 200px; height: 200px; margin: 40px auto; }
         #status p { font-size: 1.2em; margin: 4px; }
@@ -15,6 +18,8 @@
         #motorTable th, #motorTable td { padding: 4px 14px; border-bottom: 1px solid #ccc; }
         #motorTable td { font-variant-numeric: tabular-nums; text-align: right; }
         #fault { display: none; margin: 12px auto; padding: 8px 12px; max-width: 480px; background: #fde2e1; color: #8a1c13; border: 1px solid #e0a19c; }
+        #obstacle { display: none; margin: 12px auto; padding: 8px 12px; max-width: 480px; background: #fff4d6; color: #6b4a00; border: 1px solid #e6c46a; }
+        #frontDistance.near { color: #b3261e; font-weight: bold; }
         #pageHeader { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 16px; }
         #pageHeader h1 { margin: 16px 0; }
         #arduinoBadge { padding: 4px 12px; border-radius: 999px; color: #fff; font-weight: bold; background: #757575; }
@@ -40,13 +45,20 @@
     <a href="/">Back</a>
 
     <div id="viewRow">
-        <img id="cameraFeed" src="/odysseus/camera" alt="Live camera stream">
+        <div id="cameraCol">
+            <img id="cameraFeed" src="/odysseus/camera" alt="Live camera stream">
+            <div id="sonar">
+                <p>Front Sonar: <span id="frontDistance">--</span></p>
+                <p>Rear Sonar: <span id="rearDistance">--</span></p>
+            </div>
+        </div>
         <div id="speedChartWrap">
             <canvas id="speedChart"></canvas>
         </div>
     </div>
 
     <div id="fault" role="alert"></div>
+    <div id="obstacle" role="alert"></div>
 
     <div id="joyDiv"></div>
 
@@ -62,7 +74,6 @@
                 <tr><th>Encoder (counts)</th><td id="leftEncoder">--</td><td id="rightEncoder">--</td></tr>
             </tbody>
         </table>
-        <p>Front: <span id="frontDistance">--</span> cm Rear: <span id="rearDistance">--</span> cm</p>
     </div>
 
     <script src="{{ url_for('static', path='js/libs/joy.js') }}"></script>
@@ -224,21 +235,42 @@
         pollStatus();
 
         // ---------------------------------------------------------------
-        // Distances (shown once the HC-SR04 sensors are read on the Pi)
+        // Front distance (HC-SR04 on the Pi). Closer than stop_cm, the Pi
+        // refuses forward motion; reversing and turning on the spot still work.
         // ---------------------------------------------------------------
 
-        var DISTANCE_POLL_INTERVAL_MS = 500;
+        var DISTANCE_POLL_INTERVAL_MS = 200;
+
+        function showObstacle(frontCm, stopCm) {
+            var obstacleEl = el('obstacle');
+            if (frontCm === null || frontCm === undefined || frontCm >= stopCm) {
+                obstacleEl.style.display = 'none';
+                return;
+            }
+            obstacleEl.textContent = 'Obstacle ' + Math.round(frontCm) + ' cm ahead: forward motion is blocked. ' +
+                'Reverse or turn on the spot to get clear.';
+            obstacleEl.style.display = 'block';
+        }
+
+        function showDistance(data) {
+            // No rear sensor is fitted yet; the server sends rear_cm: null.
+            el('rearDistance').textContent = typeof data.rear_cm === 'number' ? data.rear_cm.toFixed(0) + ' cm' : 'not fitted';
+            var distanceEl = el('frontDistance');
+            if (data.status !== 'ok') {
+                distanceEl.textContent = 'unavailable';
+                distanceEl.className = '';
+                showObstacle(null, 0);
+                return;
+            }
+            distanceEl.textContent = data.front_cm.toFixed(0) + ' cm';
+            distanceEl.className = data.obstacle ? 'near' : '';
+            showObstacle(data.front_cm, data.stop_cm);
+        }
 
         function pollDistance() {
             fetch('/odysseus/sensors/distance')
                 .then(function (response) { return response.json(); })
-                .then(function (data) {
-                    if (data.status !== 'ok') {
-                        return;
-                    }
-                    el('frontDistance').textContent = data.front_cm;
-                    el('rearDistance').textContent = data.rear_cm;
-                })
+                .then(showDistance)
                 .catch(function () {});
         }
 
@@ -275,6 +307,7 @@
                 .then(function (data) {
                     if (data.status === 'fault') { showFault(data.fault); }
                     if (data.status === 'estopped') { showEstop(true); }
+                    if (data.status === 'obstacle') { showObstacle(data.front_cm, data.stop_cm); }
                 })
                 .catch(function () {});
         }
