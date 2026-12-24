@@ -59,7 +59,7 @@ mqtt_password = os.environ.get("ODYSSEUS_MQTT_PASSWORD") or _env_js_value("MQTT_
 # 1. Code + Python dependencies
 # ---------------------------------------------------------------------------
 
-# System packages, incl. libcap-dev needed to build picamera2's python-prctl
+# System packages, incl. rpicam-vid for the camera stream
 local.include("deploy/base_packages.py")
 
 if not skip_sync:

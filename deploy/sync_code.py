@@ -58,7 +58,7 @@ server.shell(
     name="Install Python dependencies",
     commands=[
         f'export PATH="$HOME/.local/bin:$PATH" && cd {remote_dir} '
-        "&& uv sync --locked --extra picamera",
+        "&& uv sync --locked",
     ],
 )
 

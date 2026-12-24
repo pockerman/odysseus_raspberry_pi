@@ -138,6 +138,24 @@ For example:
 - **Serial port.** An Uno R4 appears as `/dev/ttyACM0`, the default. Set `ODYSSEUS_ARDUINO_PORT` to use another path, such as
   the stable one under `/dev/serial/by-id/`.
 
+## Camera
+
+The web server streams the Pi camera as MJPEG at `GET /odysseus/camera`, shown on the manual drive and camera pages.
+
+- **Capture.** One `rpicam-vid` process (`libcamera-vid` on older Raspberry Pi OS) captures 640x480 MJPEG at
+  15 fps and writes it to its stdout; `server/camera/pi_camera_stream.py` splits it into frames and keeps the
+  latest. picamera2 is not used: its `libcamera` bindings come only with the system Python, not the server's
+  virtualenv.
+- **Viewers.** Any number of browsers share that one process. The camera starts with the first viewer and stops
+  5 s after the last one leaves.
+- **No video.** Where no camera tool is installed, or the camera fails, the stream shows a grey "Camera
+  unavailable" frame, and a crashed `rpicam-vid` is restarted after 2 s; its last output is in the service log
+  (`journalctl -u odysseus-web`).
+- **Settings,** in `server/camera/config.py`: `SCREEN_SIZE`, `CAMERA_FRAMERATE`, `JPEG_QUALITY` and
+  `CAMERA_ROTATION` (0 or 180 cost nothing; 90 and 270 re-encode every frame).
+- **Checking the camera** on the Pi: `rpicam-hello --list-cameras` should list it. Only one program can use the
+  camera at a time, so stop `odysseus-web` first, or leave the page closed for 5 s.
+
 ## Front distance sensor
 
 An HC-SR04 ultrasonic sensor at the front, read by the Raspberry Pi through `gpiozero` with the `lgpio` backend
