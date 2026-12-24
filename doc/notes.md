@@ -7,6 +7,7 @@ This set of notes describes the design of Odysseus.
 - Arduino board
 - Raspberry Pi
 - L298 H-bridge
+- BNO055 IMU (WCMCU-055 board) on the Pi's I2C bus
 
 
 ## Motor control
@@ -182,6 +183,74 @@ GPIO21 to GND, which gives about 3.3 V.
 - **Page.** The manual drive page shows the front distance, in red when it is too close, with a banner while
   forward motion is blocked. `GET /odysseus/sensors/distance` returns `front_cm`, `obstacle` and `stop_cm`.
 - **Settings.** `ODYSSEUS_FRONT_TRIG_GPIO` (20), `ODYSSEUS_FRONT_ECHO_GPIO` (21) and `ODYSSEUS_OBSTACLE_STOP_CM` (20).
+
+## IMU
+
+A Bosch BNO055 on a WCMCU-055 board (a low-cost clone of branded BNO055 breakouts), on the Pi's I2C bus 1. The
+BNO055 fuses its accelerometer, gyroscope and magnetometer on the chip, so the Pi reads finished angles.
+
+![Wiring the WCMCU-055 IMU to the Raspberry Pi 5](imgs/imu_wiring.png)
+
+| WCMCU-055 | Raspberry Pi |
+|-----------|--------------|
+| VCC | 3.3 V (physical pin 1 or 17) |
+| GND | GND (e.g. physical pin 9) |
+| ATX (SDA) | GPIO2 / SDA1 (physical pin 3) |
+| LRX (SCL) | GPIO3 / SCL1 (physical pin 5) |
+
+Leave I2C, INT, RES and BOOT unconnected. Power it from 3.3 V so nothing on the bus goes above the Pi's 3.3 V. Both
+**S0 and S1 pads must be bridged to ground**, which selects I2C. The address is 0x28 or 0x29 (the I2C pad); the
+server tries both. Mount the board flat, Z up (the printed axes), firmly on the chassis.
+
+- **Check.** After a deploy, `i2cdetect -y 1` on the Pi should show `28` or `29`. The deploy turns I2C on with
+  `raspi-config`.
+- **Reading.** `sensors/bno055.py` talks to the registers with `smbus2`. `server/imu.py` reads heading, roll,
+  pitch, turn rates, acceleration without gravity and the calibration every 20 ms on its own thread.
+  `GET /odysseus/sensors/imu` returns the latest reading.
+- **Modes.** `ODYSSEUS_IMU_MODE=imu` (the default) uses the accelerometer and gyroscope: the heading is relative to
+  where the IMU started, and the motors' magnetic fields cannot disturb it. `ndof` adds the magnetometer for a
+  heading from magnetic north, but needs the magnetometer calibrated on the robot (a figure eight) and can jump near
+  the motors.
+- **Calibration.** The page shows each part from 0 to 3. In IMU mode, leave the robot still for a few seconds after
+  start-up so the gyroscope calibrates.
+- **Bus errors.** The BNO055 holds the I2C clock low while it works (clock stretching), which the I2C hardware of the
+  Pi 1 to 4 handles badly. Whether the Pi 5's RP1 handles it is not verified. Failed reads are counted and shown on
+  the page; after 25 in a row the server reopens the IMU. If errors are frequent, slow the bus with
+  `dtparam=i2c_arm_baudrate=10000` in `/boot/firmware/config.txt`, or use a software I2C bus
+  (`dtoverlay=i2c-gpio,...` and `ODYSSEUS_IMU_BUS`).
+- **No IMU.** The server retries every 10 s, and the pose falls back to the encoders for turns.
+- **Settings.** `ODYSSEUS_IMU_BUS` (1), `ODYSSEUS_IMU_ADDRESS` (both tried), `ODYSSEUS_IMU_MODE` (imu) and
+  `ODYSSEUS_IMU_CRYSTAL` (0; set 1 once the board's 32.768 kHz crystal is soldered on).
+
+## Pose (odometry)
+
+`navigation/odometry.py` estimates the pose by dead reckoning, and `server/pose.py` updates it every 50 ms from the
+Arduino's encoder counts and the IMU's heading.
+
+- **Frame.** The origin is where the robot stood at the last reset (server start or *Reset position* on the page):
+  x points the way it was facing, y to its left, and the heading is counter-clockwise positive.
+- **Distance** is the mean of the two wheels' distances: counts × π × diameter / counts per turn.
+- **Turns** come from the change in the IMU's heading, which wheel slip does not disturb. Without a fresh IMU
+  reading they come from the wheels: (right − left distance) / wheel base.
+- **Counter resets.** A jump of more than one wheel turn between two updates is an Arduino restart, not motion; the
+  pose stays put and counting resumes.
+- **Drift.** Both sources drift, since nothing measures the absolute position. The EKF in `utils/` is meant to correct
+  that later (doc/architecture.md, G3); it is not used yet.
+- **Page.** The manual drive page shows x, y, heading and distance travelled, and draws the path seen from above,
+  start direction up. `GET /odysseus/pose` returns the pose; `POST /odysseus/pose/reset` makes the current position
+  the origin.
+- **Settings, to measure on the robot.** The defaults are placeholders:
+  - `ODYSSEUS_WHEEL_DIAMETER_M` (0.065)
+  - `ODYSSEUS_WHEEL_BASE_M` (0.15), between the wheels' contact points
+  - `ODYSSEUS_ENCODER_COUNTS_PER_REV` (1320); must equal `COUNTS_PER_WHEEL_REV` in `odysseus.ino`
+  - `ODYSSEUS_IMU_HEADING_SIGN` (-1, for the BNO055 mounted Z up). Check: turn the robot left on the spot; the
+    page's heading must grow. If it shrinks, set 1.
+
+  Set them when deploying, e.g. `ODYSSEUS_WHEEL_DIAMETER_M=0.068 ./deploy.sh <pi-host> <pi-user>`; the deploy
+  writes them to `/etc/odysseus/odysseus-web.env`.
+
+  To check them: drive 1 m straight and compare x with a tape measure (adjust the diameter); spin on the spot ten
+  times with the IMU unplugged and compare the heading (adjust the wheel base).
 
 ## Sensor Modeling
 
