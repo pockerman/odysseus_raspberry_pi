@@ -13,7 +13,7 @@
         #sonar p { margin: 2px 0; }
         #speedChartWrap { max-width: 100%; width: 480px; }
         #joyDiv { width: 200px; height: 200px; margin: 40px auto; }
-        #status p { font-size: 1.2em; margin: 4px; }
+        #directionLine { font-size: 1.2em; margin: 4px 4px 24px; }
         #motorTable { margin: 12px auto; border-collapse: collapse; font-size: 1.1em; }
         #motorTable th, #motorTable td { padding: 4px 14px; border-bottom: 1px solid #ccc; }
         #motorTable td { font-variant-numeric: tabular-nums; text-align: right; }
@@ -32,6 +32,17 @@
         #estopBtn.engaged { background: #2e7d32; border-color: #1b5e20; font-size: 1.3em; }
         #estopBanner { display: none; margin: 8px auto; padding: 8px 12px; max-width: 480px; font-weight: bold;
                        background: #fff3cd; color: #6d4c00; border: 1px solid #e0c36a; }
+        #navRow { display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: 20px; margin: 20px auto; }
+        #navRow h2 { font-size: 1.2em; margin: 0 0 8px; }
+        #imuPanel, #posePanel { width: 320px; max-width: 100%; }
+        #imuTable { margin: 0 auto; border-collapse: collapse; font-size: 1.1em; }
+        #imuTable th { text-align: left; }
+        #imuTable th, #imuTable td { padding: 4px 14px; border-bottom: 1px solid #ccc; }
+        #imuTable td { font-variant-numeric: tabular-nums; text-align: right; }
+        #imuState { font-size: 0.8em; font-weight: normal; color: #555; }
+        #poseValues { margin: 0 0 8px; font-variant-numeric: tabular-nums; }
+        #pathCanvas { width: 300px; height: 300px; max-width: 100%; border: 1px solid #ccc; background: #fafafa; }
+        #poseNote { margin: 6px 0; font-size: 0.9em; color: #555; }
     </style>
 </head>
 <body>
@@ -60,10 +71,7 @@
     <div id="fault" role="alert"></div>
     <div id="obstacle" role="alert"></div>
 
-    <div id="joyDiv"></div>
-
     <div id="status">
-        <p>Direction: <span id="direction">C</span></p>
         <table id="motorTable">
             <thead>
                 <tr><th></th><th>Left</th><th>Right</th></tr>
@@ -75,6 +83,31 @@
             </tbody>
         </table>
     </div>
+
+    <div id="navRow">
+        <div id="imuPanel">
+            <h2>IMU <span id="imuState">checking</span></h2>
+            <table id="imuTable">
+                <tr><th>Heading</th><td id="imuHeading">--</td></tr>
+                <tr><th>Roll</th><td id="imuRoll">--</td></tr>
+                <tr><th>Pitch</th><td id="imuPitch">--</td></tr>
+                <tr><th>Turn rate</th><td id="imuTurnRate">--</td></tr>
+                <tr><th>Calibration</th><td id="imuCalibration">--</td></tr>
+            </table>
+        </div>
+        <div id="posePanel">
+            <h2>Position</h2>
+            <p id="poseValues">x <span id="poseX">--</span> &middot; y <span id="poseY">--</span>
+                &middot; heading <span id="poseHeading">--</span><br>
+                travelled <span id="poseDistance">--</span></p>
+            <canvas id="pathCanvas" width="300" height="300" aria-label="Path driven, seen from above"></canvas>
+            <p id="poseNote">Start at the centre, facing up.</p>
+            <button id="poseResetBtn" type="button">Reset position</button>
+        </div>
+    </div>
+
+    <div id="joyDiv"></div>
+    <p id="directionLine">Direction: <span id="direction">C</span></p>
 
     <script src="{{ url_for('static', path='js/libs/joy.js') }}"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -276,6 +309,132 @@
 
         setInterval(pollDistance, DISTANCE_POLL_INTERVAL_MS);
         pollDistance();
+
+        // ---------------------------------------------------------------
+        // IMU (BNO055 on the Pi's I2C bus)
+        // ---------------------------------------------------------------
+
+        var IMU_POLL_INTERVAL_MS = 200;
+
+        function showImu(data) {
+            if (data.status !== 'ok') {
+                el('imuState').textContent = 'not found on the I2C bus: check the wiring' + (data.errors ? ' (' + data.errors + ' read errors)' : '');
+                ['imuHeading', 'imuRoll', 'imuPitch', 'imuTurnRate', 'imuCalibration'].forEach(function (id) {
+                    el(id).textContent = '--';
+                });
+                return;
+            }
+            el('imuState').textContent = data.mode + ' mode' + (data.errors ? ', ' + data.errors + ' read errors' : '');
+            el('imuHeading').textContent = data.heading_deg.toFixed(1) + '°';
+            el('imuRoll').textContent = data.roll_deg.toFixed(1) + '°';
+            el('imuPitch').textContent = data.pitch_deg.toFixed(1) + '°';
+            el('imuTurnRate').textContent = data.gyro_dps[2].toFixed(1) + ' °/s';
+            // Each part from 0 (not calibrated) to 3 (fully calibrated). IMU mode does not use the magnetometer.
+            var c = data.calibration;
+            el('imuCalibration').textContent = 'sys ' + c.system + ' gyro ' + c.gyro + ' acc ' + c.accel +
+                (data.mode === 'ndof' ? ' mag ' + c.mag : '');
+        }
+
+        function pollImu() {
+            fetch('/odysseus/sensors/imu')
+                .then(function (response) { return response.json(); })
+                .then(showImu)
+                .catch(function () {});
+        }
+
+        setInterval(pollImu, IMU_POLL_INTERVAL_MS);
+        pollImu();
+
+        // ---------------------------------------------------------------
+        // Position (odometry: encoders for distance, IMU for turns)
+        // ---------------------------------------------------------------
+
+        var POSE_POLL_INTERVAL_MS = 200;
+        var MAX_PATH_POINTS = 3000;
+        var MIN_PATH_STEP_M = 0.01;
+        var path = [];
+        var lastPose = null;
+
+        // Seen from above: the start direction (x) points up, y to the left.
+        function drawPath() {
+            var canvas = el('pathCanvas');
+            var ctx = canvas.getContext('2d');
+            var w = canvas.width, h = canvas.height;
+            ctx.clearRect(0, 0, w, h);
+
+            var points = path.concat(lastPose ? [lastPose] : []);
+            var extent = 0.5;  // at least 1 m across
+            points.forEach(function (p) { extent = Math.max(extent, Math.abs(p.x_m), Math.abs(p.y_m)); });
+            var scale = (Math.min(w, h) / 2 - 15) / (extent * 1.1);
+            function sx(p) { return w / 2 - p.y_m * scale; }
+            function sy(p) { return h / 2 - p.x_m * scale; }
+
+            ctx.fillStyle = '#999';
+            ctx.beginPath();
+            ctx.arc(w / 2, h / 2, 3, 0, 2 * Math.PI);
+            ctx.fill();
+
+            if (points.length > 1) {
+                ctx.strokeStyle = '#1f77b4';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(sx(points[0]), sy(points[0]));
+                points.forEach(function (p) { ctx.lineTo(sx(p), sy(p)); });
+                ctx.stroke();
+            }
+
+            if (lastPose) {
+                var a = lastPose.heading_deg * Math.PI / 180;
+                // Direction of travel on screen for heading a (counter-clockwise from up).
+                var dx = -Math.sin(a), dy = -Math.cos(a);
+                var x = sx(lastPose), y = sy(lastPose);
+                ctx.fillStyle = '#d62728';
+                ctx.beginPath();
+                ctx.moveTo(x + dx * 12, y + dy * 12);
+                ctx.lineTo(x - dx * 6 - dy * 7, y - dy * 6 + dx * 7);
+                ctx.lineTo(x - dx * 6 + dy * 7, y - dy * 6 - dx * 7);
+                ctx.closePath();
+                ctx.fill();
+            }
+        }
+
+        function showPose(data) {
+            setText('poseX', data.x_m === undefined ? null : data.x_m.toFixed(2) + ' m');
+            setText('poseY', data.y_m === undefined ? null : data.y_m.toFixed(2) + ' m');
+            setText('poseHeading', data.heading_deg === undefined ? null : data.heading_deg.toFixed(0) + '°');
+            setText('poseDistance', data.distance_m === undefined ? null : data.distance_m.toFixed(2) + ' m');
+            el('poseNote').textContent = data.status === 'ok'
+                ? 'Turns measured by the ' + (data.heading_source === 'imu' ? 'IMU' : 'wheel encoders') + '.'
+                : 'Paused: no encoder data from the Arduino.';
+
+            var prev = path.length ? path[path.length - 1] : null;
+            if (!prev || Math.hypot(data.x_m - prev.x_m, data.y_m - prev.y_m) >= MIN_PATH_STEP_M) {
+                path.push({ x_m: data.x_m, y_m: data.y_m });
+                if (path.length > MAX_PATH_POINTS) { path.shift(); }
+            }
+            lastPose = data;
+            drawPath();
+        }
+
+        function pollPose() {
+            fetch('/odysseus/pose')
+                .then(function (response) { return response.json(); })
+                .then(showPose)
+                .catch(function () {});
+        }
+
+        el('poseResetBtn').addEventListener('click', function () {
+            fetch('/odysseus/pose/reset', { method: 'POST' })
+                .then(function (response) { return response.json(); })
+                .then(function (data) {
+                    path = [];
+                    showPose(data);
+                })
+                .catch(function () {});
+        });
+
+        setInterval(pollPose, POSE_POLL_INTERVAL_MS);
+        pollPose();
 
         // ---------------------------------------------------------------
         // Joystick

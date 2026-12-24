@@ -45,6 +45,16 @@ def _open_serial() -> ArduinoLink | None:
         return None
 
 
+def peek_arduino_link() -> ArduinoLink | None:
+    """
+    The link if it has been built, without building or reopening it. For code
+    that polls often and only reads what the Arduino sent, such as the pose
+    tracker; latest_status() tells whether that is still fresh.
+    """
+    with _lock:
+        return _arduino
+
+
 def get_arduino_link() -> ArduinoLink | None:
     """
     Return the shared link to the Arduino, building it on first use, or None

@@ -18,8 +18,17 @@ Configuration (environment variables, all optional):
     ODYSSEUS_MQTT_USERNAME      broker user for the server       (MQTT_USERNAME in .env.js)
     ODYSSEUS_MQTT_PASSWORD      broker password for the server   (MQTT_PASSWORD in .env.js)
 
-The MQTT settings are written to a root-only file that systemd hands to the
-service, so the password never appears in the unit or on the command line.
+Robot settings read by the server, such as ODYSSEUS_WHEEL_DIAMETER_M or
+ODYSSEUS_IMU_MODE (see ROBOT_SETTINGS below and doc/notes.md), are passed on to
+the service when they are set while deploying, e.g.
+
+    ODYSSEUS_WHEEL_DIAMETER_M=0.068 ODYSSEUS_WHEEL_BASE_M=0.142 ./deploy.sh <pi-host> <pi-user>
+
+Settings not given fall back to the server's defaults, so give all the ones you
+changed at every deploy.
+
+The settings are written to a root-only file that systemd hands to the
+service, so the MQTT password never appears in the unit or on the command line.
 """
 
 import os
@@ -93,11 +102,35 @@ server.shell(
     _sudo=True,
 )
 
+# The IMU is on the I2C bus, which Raspberry Pi OS leaves off. raspi-config's
+# get_i2c prints 0 when it is on; do_i2c 0 turns it on now and at every boot.
+server.shell(
+    name="Enable the I2C bus (IMU)",
+    commands=["raspi-config nonint get_i2c | grep -qx 0 || raspi-config nonint do_i2c 0"],
+    _sudo=True,
+)
+
 # ---------------------------------------------------------------------------
 # 3. systemd service
 # ---------------------------------------------------------------------------
 
+# Server settings passed on to the service when set while deploying.
+ROBOT_SETTINGS = (
+    "ODYSSEUS_FRONT_TRIG_GPIO",
+    "ODYSSEUS_FRONT_ECHO_GPIO",
+    "ODYSSEUS_OBSTACLE_STOP_CM",
+    "ODYSSEUS_IMU_BUS",
+    "ODYSSEUS_IMU_ADDRESS",
+    "ODYSSEUS_IMU_MODE",
+    "ODYSSEUS_IMU_CRYSTAL",
+    "ODYSSEUS_IMU_HEADING_SIGN",
+    "ODYSSEUS_WHEEL_DIAMETER_M",
+    "ODYSSEUS_WHEEL_BASE_M",
+    "ODYSSEUS_ENCODER_COUNTS_PER_REV",
+)
+
 env_lines = [f"ODYSSEUS_ARDUINO_LINK={arduino_link}"]
+env_lines += [f"{name}={os.environ[name]}" for name in ROBOT_SETTINGS if os.environ.get(name)]
 if mqtt_username:
     env_lines += [f"ODYSSEUS_MQTT_USERNAME={mqtt_username}", f"ODYSSEUS_MQTT_PASSWORD={mqtt_password or ''}"]
 elif arduino_link == "mqtt":
@@ -124,7 +157,7 @@ After=network-online.target mosquitto.service
 Type=simple
 User={ssh_user}
 Group={ssh_user}
-SupplementaryGroups=dialout video gpio
+SupplementaryGroups=dialout video gpio i2c
 WorkingDirectory={remote_dir}
 Environment=PYTHONUNBUFFERED=1
 # lgpio (the HC-SR04's GPIO backend) writes small notification files here.
