@@ -170,10 +170,29 @@ class BNO055:
         if close is not None:
             close()
 
-    def set_mode(self, mode: int) -> None:
-        self._write_byte(REG_OPR_MODE, mode)
-        self._mode = mode
-        time.sleep(TO_CONFIG_S if mode == MODE_CONFIG else FROM_CONFIG_S)
+    def set_mode(self, mode: int, attempts: int = 3) -> None:
+        """
+        Switch the operating mode and check that the chip took it: a write lost
+        on the bus would otherwise leave it in config mode, reading all zeros.
+
+        :raises RuntimeError: If the chip is still in another mode after ``attempts`` tries
+        """
+        for _ in range(attempts):
+            self._write_byte(REG_OPR_MODE, mode)
+            time.sleep(TO_CONFIG_S if mode == MODE_CONFIG else FROM_CONFIG_S)
+            if self.operating_mode() == mode:
+                self._mode = mode
+                return
+        raise RuntimeError(f"The BNO055 did not switch to mode 0x{mode:02x}.")
+
+    @property
+    def mode(self) -> int:
+        """The mode this driver last set."""
+        return self._mode
+
+    def operating_mode(self) -> int:
+        """The mode the chip reports it is in. It falls back to config mode (0) after a reset."""
+        return self._read_byte(REG_OPR_MODE) & 0x0F
 
     def self_test(self) -> dict[str, bool]:
         """The power-on self test: True means that part passed."""

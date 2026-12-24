@@ -19,8 +19,9 @@ def no_waiting(monkeypatch):
 class FakeBus:
     """A BNO055 at ``address``; any other address does not answer."""
 
-    def __init__(self, address=0x28):
+    def __init__(self, address=0x28, ignores_mode=False):
         self.address = address
+        self.ignores_mode = ignores_mode
         self.regs = bytearray(0x80)
         self.regs[0x00] = 0xA0
         self.writes = []
@@ -37,6 +38,8 @@ class FakeBus:
     def write_byte_data(self, address, register, value):
         self._check(address)
         self.writes.append((register, value))
+        if register == 0x3D and self.ignores_mode:
+            return
         if register != 0x00:
             self.regs[register] = value
 
@@ -124,3 +127,20 @@ def test_close_closes_the_bus():
     bus = FakeBus()
     BNO055(bus).close()
     assert bus.closed
+
+
+def test_a_mode_the_chip_ignores_is_retried_then_refused():
+    bus = FakeBus(ignores_mode=True)
+    imu = BNO055(bus)
+    with pytest.raises(RuntimeError, match="did not switch"):
+        imu.set_mode(bno055.MODE_IMU)
+    assert bus.writes.count((0x3D, 0x08)) == 3
+
+
+def test_operating_mode_reports_what_the_chip_is_in():
+    bus = FakeBus()
+    imu = BNO055(bus)
+    imu.begin(bno055.MODE_IMU)
+    assert imu.operating_mode() == imu.mode == bno055.MODE_IMU
+    bus.regs[0x3D] = 0x00  # the chip reset
+    assert imu.operating_mode() == bno055.MODE_CONFIG

@@ -23,11 +23,17 @@ def wait_for(predicate, timeout=1.0):
 
 class FakeImu:
     address = 0x28
+    mode = 0x08
 
     def __init__(self):
         self.heading = 45.0
         self.failing = False
         self.closed = False
+        self.chip_mode = 0x08
+
+    def operating_mode(self):
+        self._check()
+        return self.chip_mode
 
     def _check(self):
         if self.failing:
@@ -86,6 +92,24 @@ def test_reader_goes_stale_and_reopens_after_repeated_failures(reader, fake_imu)
     assert wait_for(lambda: reader.latest(max_age_s=0.02) is None)
     fake_imu.failing = False
     assert wait_for(lambda: reader.latest(max_age_s=0.02) is not None)
+
+
+def test_reader_restarts_an_imu_that_fell_back_to_config_mode():
+    imus = []
+
+    def factory():
+        imus.append(FakeImu())
+        return imus[-1]
+
+    r = ImuReader(imu_factory=factory, interval_s=0.002, retry_s=10, mode_check_s=0.01)
+    try:
+        assert wait_for(lambda: r.latest() is not None)
+        imus[0].chip_mode = 0x00  # the chip reset: config mode, all zeros
+        assert wait_for(lambda: len(imus) == 2)
+        assert imus[0].closed
+        assert wait_for(lambda: r.latest() is not None)
+    finally:
+        r.close()
 
 
 def test_reader_retries_when_the_imu_is_missing():
