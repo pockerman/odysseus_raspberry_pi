@@ -60,6 +60,10 @@ class ImuReader:
     BNO055's clock stretching can upset the Pi's I2C), it is closed and opened
     again after ``retry_s`` seconds. Failed reads are counted, so bus trouble
     shows on the page.
+
+    Every ``mode_check_s`` seconds the reader also checks that the chip is still
+    in its operating mode. A chip that reset (a power dip, a loose wire) falls
+    back to config mode, where every reading is 0; it is then started again.
     """
 
     def __init__(
@@ -69,12 +73,14 @@ class ImuReader:
         retry_s: float = 10.0,
         max_failures: int = 25,
         mode_name: str = IMU_MODE_NAME,
+        mode_check_s: float = 1.0,
     ):
         self.mode_name = mode_name
         self._imu_factory = imu_factory
         self._interval_s = interval_s
         self._retry_s = retry_s
         self._max_failures = max_failures
+        self._mode_check_s = mode_check_s
         self._imu: BNO055 | None = None
         self._reading: ImuReading | None = None
         self._errors = 0
@@ -138,6 +144,7 @@ class ImuReader:
 
     def _run(self) -> None:
         next_open = 0.0
+        next_mode_check = 0.0
         failures = 0
         while not self._stopping.is_set():
             if self._imu is None and time.monotonic() >= next_open:
@@ -146,6 +153,20 @@ class ImuReader:
                 failures = 0
 
             imu = self._imu
+            if imu is not None and time.monotonic() >= next_mode_check:
+                next_mode_check = time.monotonic() + self._mode_check_s
+                try:
+                    lost_mode = imu.operating_mode() != imu.mode
+                except OSError:
+                    lost_mode = False  # counted by the read below
+                if lost_mode:
+                    logger.warning("IMU left %s mode (it reset?); starting it again", self.mode_name)
+                    self._close_imu()
+                    with self._lock:
+                        self._reading = None
+                    next_open = 0.0
+                    imu = None
+
             if imu is not None:
                 try:
                     reading = self._read(imu)
